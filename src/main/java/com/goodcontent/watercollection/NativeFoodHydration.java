@@ -15,8 +15,8 @@ import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.ModList;
 
-/** Existing Water ledger is the ONE persisted sequence authority for paid food and cups.
- * Thirst's native ordinary edible path remains authoritative when it already supplies water. */
+/** Existing Water ledger is the one persisted sequence authority for paid food and cups.
+ * Thirst's native edible path remains authoritative only for unowned servings. */
 public final class NativeFoodHydration {
     private static final Map<Object, Boolean> COMMITTED = new LinkedHashMap<>() {
         @Override protected boolean removeEldestEntry(Map.Entry<Object, Boolean> eldest) { return size() > 4096; }
@@ -36,8 +36,8 @@ public final class NativeFoodHydration {
     @SubscribeEvent public static void finished(LivingEntityUseItemEvent.Finish event) {
         if (!(event.getEntity() instanceof ServerPlayer player) || !eligible(player)) return;
         ItemStack finished = event.getItem();
-        if (finished.isEmpty() || !finished.isEdible() || WaterSources.nativeHydration(finished).isPresent()
-                || ThirstHelper.itemRestoresThirst(finished)) return;
+        if (finished.isEmpty() || !finished.isEdible() || finished.getItem() instanceof PlantDrinkItem
+                || NativeDrinkFacts.isCup(finished)) return;
         var profile = ServingHydration.resolve(player, finished);
         if (profile.isPresent() && claim(event)) CompletedFoodHydration.completeNativeCup(player, profile.get());
     }

@@ -1,5 +1,6 @@
 package com.goodcontent.watercollection.mixin;
 
+import com.goodcontent.watercollection.WaterQuality;
 import dev.ghen.thirst.content.purity.WaterPurity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.material.Fluids;
@@ -14,7 +15,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class WaterFilledBucketMixin {
     @Inject(method = "getFilledBucket", at = @At("RETURN"), cancellable = true)
     private static void waterSurvival$write(FluidStack fluid, CallbackInfoReturnable<ItemStack> cir) {
-        if (!fluid.isEmpty() && fluid.getFluid() == Fluids.WATER && !cir.getReturnValue().isEmpty()) {
+        if (!fluid.isEmpty() && fluid.getFluid() == Fluids.WATER && WaterQuality.explicit(fluid.getTag()) && !cir.getReturnValue().isEmpty()) {
             cir.setReturnValue(WaterPurity.addPurity(cir.getReturnValue(), WaterPurity.getPurity(fluid.copy())));
         }
     }

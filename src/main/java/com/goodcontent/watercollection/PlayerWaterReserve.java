@@ -15,7 +15,10 @@ final class PlayerWaterReserve {
     private PlayerWaterReserve() {}
 
     static Reserve read(Player player) {
-        CompoundTag data = player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG).getCompound(KEY);
+        return decode(player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG).getCompound(KEY));
+    }
+
+    static Reserve decode(CompoundTag data) {
         if (!data.contains("version", Tag.TAG_INT) || (data.getInt("version") != 1 && data.getInt("version") != 2)
                 || !data.contains("thirst", Tag.TAG_INT) || !data.contains("quenched", Tag.TAG_INT)
                 || !data.contains("consumed", Tag.TAG_DOUBLE) || !data.contains("purity", Tag.TAG_INT)) return null;

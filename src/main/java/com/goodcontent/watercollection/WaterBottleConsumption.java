@@ -15,6 +15,8 @@ final class WaterBottleConsumption {
         if (missingThirst <= 0 || bottleThirst <= 0) {
             return new Result(0, 0, false, fraction);
         }
+        // A saved fraction already within the completion tolerance is spent, not a new portion.
+        if (fraction >= 1.0D - EPSILON) return new Result(0, 0, true, 0);
 
         final int thirstRestored = Math.min(missingThirst, thirstUntilBottleBoundary(fraction, bottleThirst));
         final double cumulativeFraction = fraction + thirstRestored / (double) bottleThirst;
@@ -29,9 +31,6 @@ final class WaterBottleConsumption {
 
     static double normalizeFraction(final double fraction) {
         if (!Double.isFinite(fraction) || fraction < 0.0D || fraction >= 1.0D) {
-            return 0.0D;
-        }
-        if (fraction < EPSILON || 1.0D - fraction < EPSILON) {
             return 0.0D;
         }
         return fraction;

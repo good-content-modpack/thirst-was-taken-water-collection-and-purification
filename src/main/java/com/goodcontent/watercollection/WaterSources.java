@@ -72,8 +72,9 @@ public final class WaterSources {
 
     public static boolean accepts(ItemStack stack) {
         if (stack.isEmpty()) return false;
+        if (stack.is(Items.POTION)) return WaterBottleCurio.isWaterBottle(stack) && WaterBottlePortion.allowAutomaticEffects(stack.getTag());
         if (DrinkCatalogue.find(stack) != null) return true;
-        if (WaterBottleCurio.isWaterBottle(stack) || id(stack).equals("thirst:terracotta_water_bowl")
+        if (id(stack).equals("thirst:terracotta_water_bowl")
                 || stack.is(Items.WATER_BUCKET) || id(stack).equals("aether:skyroot_water_bucket")) return true;
         if (!FLUID_ITEMS.contains(id(stack))) return false;
         return stack.getCapability(ForgeCapabilities.FLUID_HANDLER_ITEM).map(handler -> {
@@ -93,7 +94,9 @@ public final class WaterSources {
         if (stack.isEmpty()) return java.util.Optional.empty();
         var drink = DrinkCatalogue.find(stack);
         if (drink != null) return java.util.Optional.of(new ServingHydration.Profile(drink.hydration(), drink.quenching()));
-        if (stack.is(Items.POTION) || id(stack).equals("thirst:terracotta_water_bowl"))
+        if (stack.is(Items.POTION)) return java.util.Optional.of(WaterBottleCurio.isWaterBottle(stack)
+                ? WaterBottlePortion.remaining(stack.getTag()) : new ServingHydration.Profile(4, 5));
+        if (id(stack).equals("thirst:terracotta_water_bowl"))
             return java.util.Optional.of(new ServingHydration.Profile(4, 5));
         if (stack.is(Items.WATER_BUCKET) || id(stack).equals("aether:skyroot_water_bucket"))
             return java.util.Optional.of(new ServingHydration.Profile(16, 20));
@@ -102,6 +105,7 @@ public final class WaterSources {
 
     /** Resolve a finite beverage on a private copy; caller commits the debit before releasing credit. */
     static Debit debit(ServerPlayer player, ItemStack source) {
+        if (source.is(Items.POTION)) return debit(source);
         var drink = DrinkCatalogue.find(source);
         if (drink == null) return debit(source);
         if (!BeverageServing.allowed(player)) return null;
@@ -124,9 +128,8 @@ public final class WaterSources {
             ItemStack remainder = bottle ? new ItemStack(Items.GLASS_BOTTLE) : item("thirst:terracotta_bowl");
             ItemStack remaining = source.copy();
             remaining.shrink(1);
-            double legacy = bottle && source.hasTag()
-                    ? WaterBottleConsumption.normalizeFraction(source.getTag().getDouble("BetterContentSippedFraction")) : 0;
-            if (remaining.hasTag()) remaining.getTag().remove("BetterContentSippedFraction");
+            double legacy = bottle ? WaterBottlePortion.legacyFraction(source.getTag()) : 0;
+            if (remaining.hasTag()) remaining.getTag().remove(WaterBottlePortion.LEGACY_FRACTION);
             return new Debit(remaining, remainder,
                     new PlayerWaterReserve.Reserve(hydration, quenched, legacy, WaterPurity.getPurity(source.copy())));
         }

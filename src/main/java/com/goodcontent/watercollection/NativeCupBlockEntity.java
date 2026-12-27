@@ -9,6 +9,7 @@ import net.minecraft.world.level.block.state.BlockState;
 /** The native block/state is unchanged; only the actual filled-cup originals persist. */
 public final class NativeCupBlockEntity extends BlockEntity {
     public static final String KEY = "water_collection:native_cup_fifo";
+    public static final String QUARANTINE_KEY = "water_collection:quarantined_cup_fifo";
     private final String block;
     private NativeCupQueue queue;
     private boolean corrupt;
@@ -19,6 +20,7 @@ public final class NativeCupBlockEntity extends BlockEntity {
         block = NativePlacedCups.blockId(state);
         queue = NativeCupQueue.unknown(NativePlacedCups.count(state));
     }
+    boolean quarantined() { return corrupt; }
     public NativeCupQueue snapshot(BlockState expected) {
         if (corrupt) throw new IllegalStateException("Corrupt claimed native cup BE");
         if (!block.equals(NativePlacedCups.blockId(expected))) throw new IllegalArgumentException("Native cup block identity drift");
@@ -34,36 +36,51 @@ public final class NativeCupBlockEntity extends BlockEntity {
     }
     @Override public void load(CompoundTag tag) {
         super.load(tag);
+        if (tag.contains(QUARANTINE_KEY)) {
+            corrupt = true;
+            poison = readQuarantine(tag.get(QUARANTINE_KEY));
+            return;
+        }
         if (!tag.contains(KEY)) {
             if (tag.getString("id").equals("water_collection:native_drink_cups")) {
-                corrupt = true; poison = new CompoundTag(); poison.putString("reason", "missing claimed native cup FIFO");
-            } else { queue = NativeCupQueue.unknown(NativePlacedCups.count(getBlockState())); corrupt = false; }
+                corrupt = true; poison = quarantine("missing claimed native cup FIFO", null);
+            } else { queue = NativeCupQueue.unknown(NativePlacedCups.count(getBlockState())); corrupt = false; poison = null; }
             return;
         }
         try {
             if (!tag.contains(KEY, Tag.TAG_COMPOUND)) throw new IllegalArgumentException("Wrong claimed native FIFO type");
-            queue = NativeCupQueue.load(tag.getCompound(KEY), block); corrupt = false; poison = null;
+            queue = NativeCupQueue.load(tag.getCompound(KEY), block, NativePlacedCups.count(getBlockState()));
+            corrupt = false; poison = null;
         } catch (RuntimeException invalid) {
-            // Vanilla may replace a BE after a load exception. Keep the invalid known
-            // row visible and do not reinterpret it as an old, unknown native block.
-            corrupt = true; poison = new CompoundTag(); poison.putBoolean("corrupt", true);
-            try { poison.put("claimed", NativeDrinkFacts.bounded(tag.getCompound(KEY))); }
-            catch (RuntimeException oversized) { poison.putString("reason", "oversized claimed FIFO"); }
+            corrupt = true; poison = quarantine("invalid claimed native cup FIFO", tag.get(KEY));
         }
     }
     /** Wrong saved BE id must not become a fresh UNKNOWN via vanilla lazy factory. */
     public static NativeCupBlockEntity rejectedSavedType(BlockPos pos, BlockState state, CompoundTag rejected) {
         NativeCupBlockEntity body = new NativeCupBlockEntity(pos, state);
         body.corrupt = true;
-        body.poison = new CompoundTag();
-        body.poison.putString("reason", "foreign or missing saved native cup BE id");
-        if (rejected.contains(KEY, Tag.TAG_COMPOUND)) try {
-            body.poison.put("claimed", NativeDrinkFacts.bounded(rejected.getCompound(KEY)));
-        } catch (RuntimeException oversized) { body.poison.putString("claimed_reason", "oversized"); }
+        body.poison = rejected.contains(QUARANTINE_KEY) ? readQuarantine(rejected.get(QUARANTINE_KEY))
+                : quarantine("foreign or missing saved native cup BE id", rejected.get(KEY));
         return body;
+    }
+    static CompoundTag readQuarantine(Tag stored) {
+        if (stored instanceof CompoundTag body) try { return NativeDrinkFacts.bounded(body); }
+        catch (IllegalArgumentException ignored) { }
+        return quarantine("unreadable native cup quarantine", stored);
+    }
+    static CompoundTag quarantine(String reason, Tag rejected) {
+        var body = new CompoundTag(); body.putString("reason", reason);
+        if (rejected == null) return body;
+        body.put("claimed", rejected);
+        try { return NativeDrinkFacts.bounded(body); }
+        catch (IllegalArgumentException oversized) {
+            body.remove("claimed"); body.putString("claimed_reason", "outside persistence bounds");
+            return body;
+        }
     }
     @Override protected void saveAdditional(CompoundTag tag) {
         super.saveAdditional(tag);
-        tag.put(KEY, corrupt ? poison.copy() : queue.save(block));
+        if (corrupt) tag.put(QUARANTINE_KEY, poison.copy());
+        else tag.put(KEY, queue.save(block));
     }
 }

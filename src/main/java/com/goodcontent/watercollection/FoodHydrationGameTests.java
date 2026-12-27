@@ -24,7 +24,7 @@ public final class FoodHydrationGameTests {
     private static synchronized void register() {
         if (registered) return;
         ServingHydration.register(new ResourceLocation(WaterSurvival.MOD_ID,"food_fixture"), (player, stack) ->
-                stack.is(Items.PAPER) && stack.hasTag() && stack.getTag().getBoolean("HydrationFixture")
+                (stack.is(Items.PAPER) || stack.is(Items.APPLE)) && stack.hasTag() && stack.getTag().getBoolean("HydrationFixture")
                         ? Optional.of(new ServingHydration.Profile(.5,.625)) : Optional.empty());
         registered = true;
     }
@@ -50,7 +50,62 @@ public final class FoodHydrationGameTests {
         helper.assertTrue(ServingHydration.completeFood(player,1,stack),"One actual completion accepted");
         helper.assertTrue(thirst.getThirst()==10,"First half point remains fractional");
         helper.assertTrue(!ServingHydration.completeFood(player,1,stack),"Same completion ID is idempotent");
+        overlappingNativeFinish(helper);
         helper.succeed();
+    }
+
+    private static void overlappingNativeFinish(GameTestHelper helper) {
+        var player = new FinishPlayer(helper);
+        var wire = new net.minecraft.network.Connection(net.minecraft.network.protocol.PacketFlow.SERVERBOUND);
+        var channel = new io.netty.channel.embedded.EmbeddedChannel(wire);
+        player.connection = new net.minecraft.server.network.ServerGamePacketListenerImpl(player.server, wire, player);
+        var thirst = player.getCapability(ModCapabilities.PLAYER_THIRST).resolve().orElseThrow();
+        var prior = dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.get(Items.APPLE);
+        dev.ghen.thirst.api.ThirstHelper.addFood(Items.APPLE, 4, 5);
+        var probe = new CompletionProbe(player);
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(probe);
+        try {
+            thirst.setThirst(0); thirst.setQuenched(0);
+            for (boolean before : new boolean[]{true, false}) {
+                probe.before = before;
+                var apple = new ItemStack(Items.APPLE);
+                apple.getOrCreateTag().putBoolean("HydrationFixture", true);
+                player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, apple);
+                player.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
+                player.finishNow();
+                helper.assertTrue(player.getMainHandItem().isEmpty(), "Fixture must finish and debit the native edible");
+            }
+            var paid = CompletedFoodHydration.read(player);
+            helper.assertTrue(paid.sequence() == 2 && thirst.getThirst() == 1 && thirst.getQuenched() == 1,
+                    "Two overlapping native edibles must credit exactly two managed half-portions, regardless of callback order");
+        } finally {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
+            if (prior == null) dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.remove(Items.APPLE);
+            else dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.put(Items.APPLE, prior);
+            player.discard(); channel.finishAndReleaseAll();
+        }
+    }
+
+    private static final class FinishPlayer extends ServerPlayer {
+        FinishPlayer(GameTestHelper helper) {
+            super(helper.getLevel().getServer(), helper.getLevel(), new GameProfile(UUID.randomUUID(), "food_finish"));
+        }
+        void finishNow() { completeUsingItem(); }
+    }
+
+    public static final class CompletionProbe {
+        final ServerPlayer player;
+        boolean before;
+        CompletionProbe(ServerPlayer player) { this.player = player; }
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = net.minecraftforge.eventbus.api.EventPriority.HIGHEST)
+        public void first(net.minecraftforge.event.entity.living.LivingEntityUseItemEvent.Finish event) { if (before) credit(event); }
+        @net.minecraftforge.eventbus.api.SubscribeEvent(priority = net.minecraftforge.eventbus.api.EventPriority.LOWEST)
+        public void last(net.minecraftforge.event.entity.living.LivingEntityUseItemEvent.Finish event) { if (!before) credit(event); }
+        private void credit(net.minecraftforge.event.entity.living.LivingEntityUseItemEvent.Finish event) {
+            if (event.getEntity() != player) return;
+            long sequence = ServingHydration.nextFoodSequence(player).orElseThrow();
+            ServingHydration.completeFood(player, sequence, event.getItem());
+        }
     }
 
     @GameTest(templateNamespace = WaterSurvival.MOD_ID, template = "empty")

@@ -33,7 +33,7 @@ public abstract class NativeTeapotFactsMixin {
     @Unique private CompoundTag water$base = new CompoundTag();
     @Unique private CompoundTag water$pendingBase = new CompoundTag();
     @Unique private CompoundTag water$inputs = new CompoundTag();
-    @Unique private ItemStack water$pendingIngredient = ItemStack.EMPTY;
+    @Unique private CompoundTag water$pendingInputs;
 
     @Inject(method = "addTeaFluid(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;)Z", at = @At("HEAD"), require = 1)
     private void water$fillHead(Level level, LivingEntity actor, ItemStack source, CallbackInfoReturnable<Boolean> ci) {
@@ -50,8 +50,7 @@ public abstract class NativeTeapotFactsMixin {
     @Inject(method = "addTeaFluid(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;)Z", at = @At("RETURN"), require = 1)
     private void water$fillReturn(Level level, LivingEntity actor, ItemStack stack, CallbackInfoReturnable<Boolean> ci) {
         if (!level.isClientSide && ci.getReturnValueZ()) {
-            water$base = water$pendingBase.copy();
-            if (!water$base.isEmpty() && !water$base.getString("fluid").equals(teaFluidId.toString())) water$base = new CompoundTag();
+            water$base = NativeDrinkProduction.teapotBaseForFluid(water$pendingBase.copy(), teaFluidId);
             ((TeapotBlockEntity)(Object)this).setChanged();
         }
         water$pendingBase = new CompoundTag();
@@ -70,36 +69,39 @@ public abstract class NativeTeapotFactsMixin {
     }
     @Inject(method = "addIngredient(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;)Z", at = @At("HEAD"), require = 1)
     private void water$ingredientHead(Level level, LivingEntity actor, ItemStack actual, CallbackInfoReturnable<Boolean> ci) {
-        water$pendingIngredient = ItemStack.EMPTY;
-        if (!level.isClientSide && !actual.isEmpty()) try {
-            NativeDrinkFacts.validateStack(actual);
-            water$pendingIngredient = actual.copyWithCount(1);
-        } catch (RuntimeException unsupported) { NativeDrinkProduction.unsupported("teapot paid input", unsupported); }
+        water$preflightIngredient(level, actual);
     }
     @Inject(method = "addIngredient(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;)Z", at = @At("RETURN"), require = 1)
     private void water$ingredientReturn(Level level, LivingEntity actor, ItemStack stack, CallbackInfoReturnable<Boolean> ci) {
         if (!level.isClientSide && ci.getReturnValueZ()) water$bindIngredient();
-        water$pendingIngredient = ItemStack.EMPTY;
+        water$pendingInputs = null;
     }
     @Inject(method = "insertIngredient(Lnet/minecraft/world/item/ItemStack;)V", at = @At("HEAD"), require = 1)
     private void water$automationHead(ItemStack actual, CallbackInfo ci) {
-        water$pendingIngredient = ItemStack.EMPTY;
-        if (!actual.isEmpty()) try {
-            NativeDrinkFacts.validateStack(actual);
-            water$pendingIngredient = actual.copyWithCount(1);
-        } catch (RuntimeException unsupported) { NativeDrinkProduction.unsupported("teapot automation input", unsupported); }
+        water$preflightIngredient(((TeapotBlockEntity)(Object)this).getLevel(), actual);
     }
-    @Inject(method = "insertIngredient(Lnet/minecraft/world/item/ItemStack;)V", at = @At("RETURN"), require = 1)
+    @Inject(method = "insertIngredient(Lnet/minecraft/world/item/ItemStack;)V", at = @At("TAIL"), require = 1)
     private void water$automationReturn(ItemStack actual, CallbackInfo ci) {
-        if (!water$pendingIngredient.isEmpty()) water$bindIngredient();
-        water$pendingIngredient = ItemStack.EMPTY;
+        var level = ((TeapotBlockEntity)(Object)this).getLevel();
+        if (level != null && !level.isClientSide) water$bindIngredient(); // TAIL runs only after KC's field write.
+        water$pendingInputs = null;
+    }
+    @Unique private void water$preflightIngredient(Level level, ItemStack actual) {
+        water$pendingInputs = null;
+        if (level == null || level.isClientSide || actual.isEmpty()) return;
+        try { water$pendingInputs = NativeDrinkProduction.preflightPaidSlot(new CompoundTag(), 0, actual); }
+        catch (RuntimeException unavailable) { NativeDrinkProduction.unsupported("teapot input capture", unavailable); }
     }
     @Unique private void water$bindIngredient() {
-        if (!water$pendingIngredient.isEmpty() && !input.isEmpty() && input.getCount() == 1
-                && input.is(water$pendingIngredient.getItem())) {
-            water$inputs.put("0", NativeDrinkFacts.bounded(water$pendingIngredient.save(new CompoundTag())));
-            ((TeapotBlockEntity)(Object)this).setChanged();
-        }
+        // A confirmed native replacement invalidates the old sidecar even when new capture fails.
+        water$inputs = new CompoundTag();
+        try {
+            water$inputs = NativeDrinkProduction.installedTeapotInput(water$pendingInputs, () -> {
+                NativeDrinkFacts.validateStack(input);
+                return input.save(new CompoundTag());
+            });
+        } catch (RuntimeException unavailable) { NativeDrinkProduction.unsupported("teapot installed input", unavailable); }
+        ((TeapotBlockEntity)(Object)this).setChanged();
     }
     @Inject(method = "removeIngredient(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;)Z", at = @At("RETURN"), require = 1)
     private void water$removeIngredient(Level level, LivingEntity actor, CallbackInfoReturnable<Boolean> ci) {
@@ -114,11 +116,11 @@ public abstract class NativeTeapotFactsMixin {
     private void water$load(CompoundTag tag, CallbackInfo ci) {
         if (tag.contains(NativeDrinkFacts.BASE_KEY) && !tag.contains(NativeDrinkFacts.BASE_KEY, Tag.TAG_COMPOUND))
             throw new IllegalArgumentException("Corrupt known native teapot base type");
-        water$base = NativeDrinkFacts.bounded(tag.getCompound(NativeDrinkFacts.BASE_KEY));
+        water$base = NativeDrinkProduction.teapotBaseForFluid(NativeDrinkFacts.bounded(tag.getCompound(NativeDrinkFacts.BASE_KEY)), teaFluidId);
         if (tag.contains(NativeDrinkFacts.INPUTS_KEY) && !tag.contains(NativeDrinkFacts.INPUTS_KEY, Tag.TAG_COMPOUND))
             throw new IllegalArgumentException("Corrupt known native teapot input type");
         water$inputs = NativeDrinkFacts.bounded(tag.getCompound(NativeDrinkFacts.INPUTS_KEY));
-        water$pendingIngredient = ItemStack.EMPTY; water$pendingBase = new CompoundTag();
+        water$pendingInputs = null; water$pendingBase = new CompoundTag();
     }
     @Inject(method = "getDrops()Ljava/util/List;", at = @At("RETURN"), require = 1)
     private void water$portableFact(CallbackInfoReturnable<List<ItemStack>> ci) {
@@ -142,7 +144,8 @@ public abstract class NativeTeapotFactsMixin {
             opcode = Opcodes.PUTFIELD), require = 2)
     private void water$nativeCandidate(TeapotBlockEntity owner, ItemStack nativeResult) {
         result = owner.getLevel() != null && !owner.getLevel().isClientSide()
-                ? NativeDrinkProduction.safeDecorate("teapot", (net.minecraft.server.level.ServerLevel)owner.getLevel(), nativeResult, water$base, List.of(input), water$inputs)
+                ? NativeDrinkProduction.safeDecorate("teapot", (net.minecraft.server.level.ServerLevel)owner.getLevel(), nativeResult,
+                        NativeDrinkProduction.teapotBaseForFluid(water$base, teaFluidId), List.of(input), water$inputs)
                 : nativeResult;
     }
 }

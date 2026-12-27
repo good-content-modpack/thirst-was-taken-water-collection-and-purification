@@ -20,7 +20,7 @@ public final class NativeCupQueue {
     public int size() { return saved.size(); }
     public Optional<ItemStack> first() {
         if (saved.isEmpty()) throw new IllegalStateException("No filled native cup");
-        return saved.get(0).map(ItemStack::of);
+        return saved.get(0).map(NativeDrinkFacts::decodeOneStack);
     }
     public NativeCupQueue append(ItemStack actual) {
         if (actual.isEmpty() || actual.getCount() != 1 || !NativeDrinkFacts.isCup(actual))
@@ -29,6 +29,35 @@ public final class NativeCupQueue {
         var next = new ArrayList<>(saved);
         next.add(Optional.of(NativeDrinkFacts.bounded(actual.save(new CompoundTag()))));
         return new NativeCupQueue(next);
+    }
+    /** Preflight the exact persisted queue. Only unclaimed originals may fall back to UNKNOWN. */
+    Optional<NativeCupQueue> preflightAppend(ItemStack source) {
+        String block = WaterSources.id(source);
+        boolean claimed = source.hasTag() && source.getTag().contains(NativeDrinkFacts.KEY);
+        return preflightAppend(block, claimed, () -> {
+            NativeDrinkFacts.validateStack(source); // before copying untrusted NBT
+            return source.copyWithCount(1).save(new CompoundTag());
+        });
+    }
+    Optional<NativeCupQueue> preflightAppend(String block, boolean claimed,
+                                             java.util.function.Supplier<CompoundTag> original) {
+        try {
+            CompoundTag actual = original.get();
+            if (!block.equals(NativeDrinkFacts.requireOneStackTag(actual)))
+                throw new IllegalArgumentException("Foreign native cup original");
+            var rows = new ArrayList<>(saved);
+            rows.add(Optional.of(actual));
+            NativeCupQueue next = new NativeCupQueue(rows);
+            next.save(block);
+            return Optional.of(next);
+        } catch (IllegalArgumentException unsupported) {
+            if (claimed) return Optional.empty();
+            try {
+                NativeCupQueue next = appendUnknown();
+                next.save(block);
+                return Optional.of(next);
+            } catch (IllegalArgumentException noRoom) { return Optional.empty(); }
+        }
     }
     public NativeCupQueue appendUnknown() {
         var next = new ArrayList<>(saved);
@@ -65,19 +94,24 @@ public final class NativeCupQueue {
             if (row.contains("unknown", Tag.TAG_BYTE) && row.getByte("unknown") == 1) restored.add(Optional.empty());
             else if (row.contains("stack", Tag.TAG_COMPOUND)) {
                 CompoundTag stack = row.getCompound("stack");
-                ItemStack item = ItemStack.of(stack);
-                if (item.isEmpty() || item.getCount() != 1 || !WaterSources.id(item).equals(block))
+                if (!block.equals(NativeDrinkFacts.requireOneStackTag(stack)))
                     throw new IllegalArgumentException("Foreign native cup original");
-                restored.add(Optional.of(stack.copy()));
+                restored.add(Optional.of(stack));
             } else throw new IllegalArgumentException("Corrupt native cup row type");
         }
+        for (var original : restored) original.ifPresent(NativeDrinkFacts::decodeOneStack);
         return new NativeCupQueue(restored);
+    }
+    static NativeCupQueue load(CompoundTag source, String block, int filledCount) {
+        var restored = load(source, block);
+        if (restored.size() != filledCount) throw new IllegalArgumentException("Native cup state/queue count drift");
+        return restored;
     }
     public List<ItemStack> drops(int filled, ItemStack nativeCandidate) {
         if (filled < 0 || filled > size()) throw new IllegalArgumentException("Native loot exceeds actual filled cups");
         List<ItemStack> result = new ArrayList<>();
         for (int i = 0; i < filled; i++) {
-            ItemStack original = saved.get(i).map(ItemStack::of).orElseGet(() -> nativeCandidate.copyWithCount(1));
+            ItemStack original = saved.get(i).map(NativeDrinkFacts::decodeOneStack).orElseGet(() -> nativeCandidate.copyWithCount(1));
             result.add(original);
         }
         return List.copyOf(result);

@@ -285,6 +285,20 @@ public final class WaterSurvivalGameTests {
         thirst.setThirst(19);
         tickWaterCurio(player);
         helper.assertTrue(thirst.getThirst() == 19, "No reserve and no bottle must grant nothing");
+        var paid = new PlayerWaterReserve.Reserve(4, 5, .5, 3);
+        player.setGameMode(net.minecraft.world.level.GameType.SPECTATOR);
+        PlayerWaterReserve.write(player, paid);
+        waterSlot.getStacks().setStackInSlot(0, unopened);
+        tickWaterCurio(player);
+        helper.assertTrue(player.isSpectator() && thirst.getThirst() == 19 && paid.equals(PlayerWaterReserve.read(player))
+                        && waterSlot.getStacks().getStackInSlot(0).getCount() == 1,
+                "Spectators cannot spend a paid portion or buy another bottle");
+        player.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
+        player.setHealth(0);
+        tickWaterCurio(player);
+        helper.assertTrue(!player.isAlive() && thirst.getThirst() == 19 && paid.equals(PlayerWaterReserve.read(player))
+                        && waterSlot.getStacks().getStackInSlot(0).getCount() == 1,
+                "Dying players cannot spend a paid portion or buy another bottle");
         helper.succeed();
     }
 

@@ -374,9 +374,11 @@ public final class BeverageGameTests {
         var nutrition = valid.copy(); nutrition.getCompound("nutrition").putDouble("sugar", Double.POSITIVE_INFINITY);
         var unknown = valid.copy(); unknown.getList("effects", 10).getCompound(0).putString("id", "absent:effect");
         var excessive = valid.copy(); excessive.getList("effects", 10).getCompound(0).putInt("duration", 1200001);
+        var alias = valid.copy(); var duplicate = alias.getList("effects", 10).getCompound(0).copy();
+        duplicate.putString("id", "speed"); alias.getList("effects", 10).add(duplicate);
         var wrongType = valid.copy(); var strings = new ListTag(); strings.add(StringTag.valueOf("not an effect"));
         wrongType.put("effects", strings);
-        for (var payload : List.of(nan, nutrition, unknown, excessive, wrongType)) {
+        for (var payload : List.of(nan, nutrition, unknown, excessive, wrongType, alias)) {
             helper.assertTrue(BeverageServing.read(payload) == null, "Corrupt entitlement must reject, never partially load");
         }
         var player = player(helper);
@@ -397,6 +399,17 @@ public final class BeverageGameTests {
         data.put(key, nan);
         helper.assertTrue(PlayerWaterReserve.read(player) == null,
                 "A corrupt beverage invalidates its whole reserve, not merely its non-water costs");
+        if (!PlantDrinkActions.availableForPurchase("lemon")) {
+            var paid = serving(List.of(), "lemon", 4, 2);
+            PlayerWaterReserve.write(player, new PlayerWaterReserve.Reserve(6, 9, 0.5, 3, paid));
+            var restored = PlayerWaterReserve.read(player);
+            helper.assertTrue(restored != null && restored.consumed() == 0.5,
+                    "Removing an optional completion provider must not discard paid reserve progress");
+            player.getFoodData().setFoodLevel(10);
+            restored.beverage().release(player, restored.consumed(), 1);
+            helper.assertTrue(player.getFoodData().getFoodLevel() == 12,
+                    "Completing the restored reserve must preserve its remaining food credit");
+        }
         helper.succeed();
     }
 

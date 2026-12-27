@@ -8,8 +8,10 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
@@ -44,44 +46,30 @@ public final class NativePlacedCups {
     private static final class Use {
         final ServerLevel level; final BlockPos pos; final BlockState before;
         final Player player; final InteractionHand hand; final NativeCupBlockEntity body;
-        final NativeCupQueue queue; final ItemStack held; final ItemStack additional;
-        final NativeCupQueue filled; final boolean teapot;
+        final Use parent;
+        final NativeCupQueue queue; final Item additional;
+        final NativeCupQueue filled; final boolean teapot, refused;
         final int beforeCount;
         boolean delivered;
-        Use(ServerLevel level, BlockPos pos, BlockState before, Player player, InteractionHand hand) {
-            this.level = level; this.pos = pos.immutable(); this.before = before; this.player = player; this.hand = hand;
+        Use(ServerLevel level, BlockPos pos, BlockState before, Player player, InteractionHand hand, Use parent) {
+            this.level = level; this.pos = pos.immutable(); this.before = before; this.player = player; this.hand = hand; this.parent = parent;
             body = known(before) ? owner(level, pos) : null;
             queue = body == null ? NativeCupQueue.unknown(0) : body.snapshot(before);
             ItemStack raw = player.getItemInHand(hand);
             teapot = raw.is(ModItems.TEAPOT.get());
-            // Unrelated held tools and native UNKNOWN cups need no deep copy. Claimed
-            // oversized receipts fail BEFORE KC can debit, while an unclaimed oversized
-            // original remains a native-only UNKNOWN slot rather than blocking native use.
-            boolean bounded = true;
-            if (NativeDrinkFacts.isCup(raw) || teapot) try { NativeDrinkFacts.validateStack(raw); }
-            catch (RuntimeException invalid) {
-                if (raw.hasTag() && raw.getTag().contains(NativeDrinkFacts.KEY)) throw invalid;
-                bounded = false; NativeDrinkProduction.unsupported("unclaimed placed cup original", invalid);
+            if (teapot) try { NativeDrinkFacts.validateStack(raw); }
+            catch (IllegalArgumentException invalid) {
+                // An unreadable teapot can contain a claimed original: do not debit it.
+                additional = null; beforeCount = 0; filled = null; refused = true;
+                return;
             }
-            held = bounded && (teapot || NativeDrinkFacts.isCup(raw)) ? raw.copy() : raw;
-            ItemStack source = bounded && teapot ? TeapotItem.getPourOut(held) : raw;
-            ItemStack candidate = ItemStack.EMPTY;
-            if (NativeDrinkFacts.isCup(source)) try {
-                NativeDrinkFacts.validateStack(source);
-                candidate = source.copyWithCount(1);
-            } catch (RuntimeException invalid) {
-                if (source.hasTag() && source.getTag().contains(NativeDrinkFacts.KEY)) throw invalid;
-                NativeDrinkProduction.unsupported("unclaimed teapot pour original", invalid);
-            }
-            additional = candidate;
-            beforeCount = teapot && bounded ? source.getCount() : raw.getCount();
-            if (queue.size() < 4 && (NativeDrinkFacts.isCup(source) || teapot && !bounded)) {
-                NativeCupQueue proposed = candidate.isEmpty() ? queue.appendUnknown() : queue.append(candidate);
-                // Full cumulative FIFO, not just a single row, MUST fit before debit.
-                if (NativeDrinkFacts.isCup(source)) proposed.save(WaterSources.id(source));
-                else if (known(before)) proposed.save(blockId(before));
-                filled = proposed;
-            } else filled = null;
+            ItemStack source = teapot ? TeapotItem.getPourOut(raw) : raw;
+            additional = NativeDrinkFacts.isCup(source) ? source.getItem() : null;
+            beforeCount = source.getCount();
+            boolean mayFill = additional != null && queue.size() < 4
+                    && (body == null || additional == before.getBlock().asItem());
+            filled = mayFill ? queue.preflightAppend(source).orElse(null) : null;
+            refused = mayFill && filled == null;
         }
         boolean paidOne() {
             ItemStack after = player.getItemInHand(hand);
@@ -95,7 +83,7 @@ public final class NativePlacedCups {
         if (use == null || body.getLevel() != use.level || !body.getBlockPos().equals(use.pos)) return stored;
         int n = count(expected);
         if (n == stored.size() + 1 && use.filled != null
-                && (use.additional.isEmpty() || use.additional.is(expected.getBlock().asItem()))) return use.filled;
+                && use.additional == expected.getBlock().asItem()) return use.filled;
         if (n == stored.size() - 1 && use.delivered) return stored.removeFirst();
         return stored;
     }
@@ -114,9 +102,12 @@ public final class NativePlacedCups {
         if (hand != InteractionHand.MAIN_HAND || !(level instanceof ServerLevel server)
                 || !known(state) && !(state.getBlock() instanceof EmptyCupBlock)) return nativeUse.get();
         Use parent = ACTIVE.get();
-        if (parent != null && parent.level == server && parent.pos.equals(pos))
-            throw new IllegalStateException("Reentrant native cup at one block");
-        Use use = new Use(server, pos, state, player, hand); ACTIVE.set(use);
+        for (Use active = parent; active != null; active = active.parent)
+            if (active.level == server && active.pos.equals(pos)) return InteractionResult.FAIL;
+        if (known(state) && owner(server, pos).quarantined()) return InteractionResult.FAIL;
+        Use use = new Use(server, pos, state, player, hand, parent);
+        if (use.refused) return InteractionResult.FAIL;
+        ACTIVE.set(use);
         Throwable thrown = null;
         try { return nativeUse.get(); }
         catch (RuntimeException | Error failure) { thrown = failure; throw failure; }
@@ -134,8 +125,7 @@ public final class NativePlacedCups {
             return;
         }
         if (now == before + 1 && !use.delivered) {
-            if (use.filled == null || !use.additional.isEmpty()
-                    && (!use.additional.is(after.getBlock().asItem()) || !use.paidOne()))
+            if (use.filled == null || use.additional != after.getBlock().asItem() || !use.paidOne())
                 throw new IllegalStateException("Native filled cup placed without one paid original");
             owner(use.level, use.pos).commit(after, use.filled); return;
         }
@@ -154,28 +144,22 @@ public final class NativePlacedCups {
         use.delivered = true;
         return use.queue.first().orElseGet(() -> candidate.copyWithCount(1));
     }
-    public static void validatePlacement(Level world, ItemStack source) {
-        if (world.isClientSide || !NativeDrinkFacts.isCup(source)) return;
-        try {
-            NativeDrinkFacts.validateStack(source); // raw before copying or native placement debit
-            NativeCupQueue.unknown(0).append(source.copyWithCount(1)).save(WaterSources.id(source));
-        } catch (RuntimeException invalid) {
-            if (source.hasTag() && source.getTag().contains(NativeDrinkFacts.KEY)) throw invalid;
-            NativeDrinkProduction.unsupported("unclaimed placed original", invalid);
-        }
+    public static boolean validatePlacement(Level world, ItemStack source, Block block) {
+        if (world.isClientSide || !NativeDrinkFacts.isCup(source)) return true;
+        if (block instanceof TeacupBlock cups && source.hasTag()
+                && !NativeDrinkFacts.singleCupPlacementCounts(source.getTag().getCompound("BlockStateTag"),
+                        cups.getCupCountProperty().getName(), cups.getTeaCountProperty().getName())) return false;
+        return snapshotPlacement(source).isPresent();
     }
-    /** Called by KC's actual setPlacedBy callsite; oversized unclaimed original uses
-     * the BE's native UNKNOWN slot, never a newly minted known paid original. */
-    public static ItemStack snapshotPlacement(ItemStack source) {
-        if (!NativeDrinkFacts.isCup(source)) return ItemStack.EMPTY;
-        try { NativeDrinkFacts.validateStack(source); return source.copyWithCount(1); }
-        catch (RuntimeException unsupported) { return ItemStack.EMPTY; }
+    /** Use the same full FIFO preflight for the admission decision and the placed snapshot. */
+    public static Optional<NativeCupQueue> snapshotPlacement(ItemStack source) {
+        return NativeDrinkFacts.isCup(source) ? NativeCupQueue.unknown(0).preflightAppend(source) : Optional.empty();
     }
-    public static void placed(Level world, BlockPos pos, BlockState state, ItemStack original) {
+    public static void placed(Level world, BlockPos pos, BlockState state, Item original, NativeCupQueue queue) {
         if (!(world instanceof ServerLevel server) || !known(state)) return;
         if (!world.getBlockState(pos).getBlock().equals(state.getBlock()) || count(state) != 1
-                || !original.is(state.getBlock().asItem())) throw new IllegalStateException("Native cup placement identity drift");
-        owner(server, pos).commit(state, NativeCupQueue.unknown(0).append(original.copyWithCount(1)));
+                || original != state.getBlock().asItem()) throw new IllegalStateException("Native cup placement identity drift");
+        owner(server, pos).commit(state, queue);
     }
     public static List<ItemStack> drops(BlockState state, LootParams.Builder params, List<ItemStack> nativeDrops) {
         if (!known(state)) return nativeDrops;
@@ -188,6 +172,7 @@ public final class NativePlacedCups {
             old = params.getLevel().getBlockEntity(BlockPos.containing(origin));
         }
         if (!(old instanceof NativeCupBlockEntity body)) throw new IllegalStateException("Missing native cup loot BE");
+        if (body.quarantined()) return nativeDrops; // no recovered entitlement when the player dismantles a corrupt queue
         NativeCupQueue queue = body.snapshot(state);
         int filled = 0;
         for (ItemStack drop : nativeDrops) if (drop.is(state.getBlock().asItem())) filled += drop.getCount();

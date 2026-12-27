@@ -1,6 +1,7 @@
 package com.goodcontent.watercollection.mixin;
 
 import com.goodcontent.watercollection.NativeCupIntake;
+import com.goodcontent.watercollection.NativeDrinkFacts;
 import dev.ghen.thirst.content.thirst.PlayerThirst;
 import dev.ghen.thirst.content.thirst.PlayerThirstManager;
 import net.minecraft.world.entity.player.Player;
@@ -17,6 +18,7 @@ public abstract class NativeCupThirstFinishMixin {
     @Redirect(method = "drink(Lnet/minecraftforge/event/entity/living/LivingEntityUseItemEvent$Finish;)V",
             at = @At(value = "INVOKE", target = "Ldev/ghen/thirst/content/thirst/PlayerThirst;drink(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/player/Player;)V", remap = false), require = 1)
     private static void water$onlyAfterNativePaid(ItemStack source, Player player, LivingEntityUseItemEvent.Finish event) {
-        if (!NativeCupIntake.takePaidHydration(player, event.getItem())) PlayerThirst.drink(source, player);
+        if (!NativeCupIntake.suppressNativeHydration(player, event.getItem()) && !NativeDrinkFacts.inspect(event.getItem()).invalid())
+            PlayerThirst.drink(source, player);
     }
 }

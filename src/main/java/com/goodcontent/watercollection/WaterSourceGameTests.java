@@ -122,11 +122,16 @@ public final class WaterSourceGameTests {
                     "Refilling with untagged water cannot inherit purified status");
         }
         var untagged = new FluidStack(Fluids.WATER, 1000);
-        FluidUtil.getFilledBucket(untagged);
+        var plainBucket = FluidUtil.getFilledBucket(untagged);
         helper.assertTrue(!untagged.hasTag(), "Bucket conversion must not mutate the supplied fluid's metadata");
-        var plainBucket = new ItemStack(Items.WATER_BUCKET);
-        plainBucket.getCapability(ForgeCapabilities.FLUID_HANDLER_ITEM).resolve().orElseThrow().getFluidInTank(0);
-        helper.assertTrue(!plainBucket.hasTag(), "Capability inspection must not mutate an untagged bucket");
+        var plainDrain = plainBucket.getCapability(ForgeCapabilities.FLUID_HANDLER_ITEM).resolve().orElseThrow()
+                .drain(1000, IFluidHandler.FluidAction.SIMULATE);
+        helper.assertTrue(plainDrain.getAmount() == 1000 && !plainDrain.hasTag() && !plainBucket.hasTag(),
+                "A bucket roundtrip cannot tag otherwise plain water");
+        var plainTank = new FluidTank(2000);
+        plainTank.fill(untagged, IFluidHandler.FluidAction.EXECUTE);
+        helper.assertTrue(plainTank.fill(plainDrain, IFluidHandler.FluidAction.EXECUTE) == 1000,
+                "A plain bucket must top up native untagged water");
         var tank = new FluidTank(2000);
         tank.fill(water(1000, 3), IFluidHandler.FluidAction.EXECUTE);
         helper.assertTrue(tank.fill(water(1000, 0), IFluidHandler.FluidAction.EXECUTE) == 0,
@@ -210,6 +215,15 @@ public final class WaterSourceGameTests {
             helper.assertTrue(BlockWaterDrinking.drain(tank) == null && tank.getFluidAmount() == before,
                     "Empty, non-water and sub-minimum volumes must not be consumed or credited");
         }
+        var mismatched = new FluidTank(1000) {
+            @Override public FluidStack drain(FluidStack request, IFluidHandler.FluidAction action) {
+                if (action.simulate()) return FluidStack.EMPTY;
+                return super.drain(request, action);
+            }
+        };
+        mismatched.fill(water(250, 3), IFluidHandler.FluidAction.EXECUTE);
+        helper.assertTrue(BlockWaterDrinking.drain(mismatched) == null && mismatched.getFluidAmount() == 250,
+                "Amount preview is not proof that the typed debit is acceptable");
         var tank = new FluidTank(1000);
         tank.fill(new FluidStack(Fluids.WATER, 250), IFluidHandler.FluidAction.EXECUTE);
         helper.assertTrue(BlockWaterDrinking.drain(tank).purity() == 0 && tank.isEmpty(),

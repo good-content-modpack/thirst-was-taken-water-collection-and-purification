@@ -75,7 +75,7 @@ public final class BlockWaterDrinking {
                     if (!ForgeRegistries.BLOCKS.containsKey(emptyId)) return null;
                     remaining = ForgeRegistries.BLOCKS.getValue(emptyId).defaultBlockState();
                 }
-                level.setBlock(pos, remaining, Block.UPDATE_ALL);
+                if (!level.setBlock(pos, remaining, Block.UPDATE_ALL)) return null;
                 return new PlayerWaterReserve.Reserve(4, 5, 0, purity);
             }
             var blockEntity = level.getBlockEntity(pos);
@@ -89,12 +89,14 @@ public final class BlockWaterDrinking {
     }
 
     static PlayerWaterReserve.Reserve drain(IFluidHandler handler) {
-        FluidStack preview = handler.drain(250, IFluidHandler.FluidAction.SIMULATE);
-        if (WaterSources.portion(preview) == null) return null;
-        FluidStack drained = handler.drain(preview, IFluidHandler.FluidAction.EXECUTE);
-        // Grant only what was actually extracted; purity must agree with the inspected portion.
-        if (!WaterSources.isWater(drained) || drained.getAmount() > preview.getAmount()
-                || WaterPurity.getPurity(drained.copy()) != WaterPurity.getPurity(preview.copy())) return null;
+        FluidStack candidate = handler.drain(250, IFluidHandler.FluidAction.SIMULATE).copy();
+        if (WaterSources.portion(candidate) == null) return null;
+        // The clicked face can expose multiple reservoirs. Check the exact typed operation
+        // before payment instead of treating the amount-only simulation as a receipt.
+        FluidStack preview = handler.drain(candidate.copy(), IFluidHandler.FluidAction.SIMULATE);
+        if (!preview.isFluidEqual(candidate) || preview.getAmount() != candidate.getAmount()) return null;
+        FluidStack drained = handler.drain(candidate.copy(), IFluidHandler.FluidAction.EXECUTE);
+        if (!drained.isFluidEqual(candidate) || drained.getAmount() > candidate.getAmount()) return null;
         return WaterSources.portion(drained);
     }
 

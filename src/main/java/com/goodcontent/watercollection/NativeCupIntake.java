@@ -10,47 +10,70 @@ import java.util.function.Supplier;
 /** Scoped native item finish; neither forges Forge Finish nor changes KC effects/containers. */
 public final class NativeCupIntake {
     private NativeCupIntake() {}
-    /** Thirst's later Forge Finish callback must not award the same paid hydration.
-     * A one-callback, server-thread token is minted ONLY after actual native debit. */
-    private record Paid(ServerPlayer player, ItemStack original, long gameTime) {}
-    private static final ThreadLocal<Paid> PAID = new ThreadLocal<>();
-    public static boolean takePaidHydration(LivingEntity actor, ItemStack finished) {
-        Paid paid = PAID.get();
-        if (paid == null || paid.player() != actor || paid.gameTime() != actor.level().getGameTime()
-                || !ItemStack.isSameItemSameTags(paid.original(), finished)) return false;
-        PAID.remove();
-        return true;
+    private record Pending(ServerPlayer player, ItemStack original, long gameTime, FoodFinishScope.CupOutcome outcome) {}
+    private static final ThreadLocal<Pending> PENDING = new ThreadLocal<>();
+
+    public static ItemStack dispatchFinish(LivingEntity actor, ItemStack finished, Supplier<ItemStack> nativeFinishEvent) {
+        Pending pending = PENDING.get();
+        PENDING.remove();
+        var outcome = pending != null && pending.player() == actor && pending.gameTime() == actor.level().getGameTime()
+                && ItemStack.isSameItemSameTags(pending.original(), finished)
+                ? pending.outcome() : FoodFinishScope.CupOutcome.NATIVE;
+        return FoodFinishScope.dispatch(actor, finished, outcome, nativeFinishEvent);
+    }
+
+    public static boolean suppressNativeHydration(LivingEntity actor, ItemStack finished) {
+        return FoodFinishScope.cup(actor, finished).suppressThirst();
+    }
+
+    public static boolean suppressNativeNutrition(ItemStack finished) {
+        return FoodFinishScope.cup(null, finished).suppressNutrition();
     }
 
     public static ItemStack finish(ItemStack stack, Level level, LivingEntity actor, Supplier<ItemStack> nativeFinish) {
-        if (level.isClientSide || !(actor instanceof ServerPlayer player)
+        if (level.isClientSide || !NativeDrinkFacts.isCup(stack)) return nativeFinish.get();
+        // Forge still posts Finish after an unchanged return. The native Thirst
+        // and typed completion adapters also reject invalid claims at that seam.
+        PENDING.remove();
+        var inspection = NativeDrinkFacts.inspect(stack);
+        if (inspection.invalid()) return stack;
+        var receipt = inspection.receipt();
+        if (receipt.isEmpty() || !(actor instanceof ServerPlayer player)
                 || player instanceof FakePlayer || player.connection == null
                 || player.server.getPlayerList().getPlayer(player.getUUID()) != player
-                || !NativeDrinkFacts.isCup(stack)) return nativeFinish.get();
-        // A malformed CLAIMED receipt is rejected before KC's tea effects, milk cure,
-        // physical shrink, or container return. Untagged KC remains native.
-        PAID.remove(); // an earlier native use without matching Forge Finish cannot suppress a later use
-        var receipt = NativeDrinkFacts.read(stack);
-        if (receipt.isEmpty() || player.isCreative() || player.isSpectator()) return nativeFinish.get();
+                || player.isCreative() || player.isSpectator()) return nativeFinish.get();
         var facts = receipt.get();
         var hydration = facts.hydration();
         boolean managed = facts.complete() || hydration.isPresent();
-        // The existing Check is a prepayment veto. Do NOT consume a claimed,
-        // managed cup and discard its cost/benefit after a blackout veto.
-        if (!NativeCupAdmission.nativeUseAllowed(managed, managed && BeverageServing.allowed(player))) return stack;
-        BeverageServing nutrition = facts.complete() ? BeverageServing.purchaseNative(player, stack, facts) : null;
+        if (!managed) return nativeFinish.get();
+        ItemStack original;
+        BeverageServing nutrition;
+        try {
+            NativeDrinkFacts.validateStack(stack);
+            original = stack.copyWithCount(1);
+            if (!NativeCupAdmission.nativeUseAllowed(true, BeverageServing.allowed(player)))
+                return refuse(player, level, stack);
+            nutrition = facts.complete() ? BeverageServing.purchaseNative(player, stack, facts) : null;
+        } catch (RuntimeException invalid) {
+            NativeDrinkProduction.unsupported("cup prepayment", invalid);
+            return refuse(player, level, stack);
+        }
         int count = stack.getCount();
-        ItemStack charged = hydration.isPresent() ? stack.copyWithCount(1) : ItemStack.EMPTY;
         ItemStack nativeResult = nativeFinish.get();
         if (stack.getCount() == count - 1 && count >= 1) {
-            // A native stack of one may return an empty cup in another ItemStack; the
-            // observed original shrink is the payment, not the returned container.
-            hydration.ifPresent(profile -> {
-                if (CompletedFoodHydration.completeNativeCup(player, profile))
-                    PAID.set(new Paid(player, charged, level.getGameTime()));
-            });
+            // A native stack of one can return an empty cup in another ItemStack;
+            // the observed original shrink is the payment, not the returned container.
+            boolean hydrated = hydration.isPresent() && CompletedFoodHydration.completeNativeCup(player, hydration.get());
             if (nutrition != null) nutrition.releaseNative(player);
+            PENDING.set(new Pending(player, original, level.getGameTime(), new FoodFinishScope.CupOutcome(hydrated, nutrition != null)));
+        } else {
+            PENDING.set(new Pending(player, original, level.getGameTime(), FoodFinishScope.CupOutcome.REFUSED));
         }
         return nativeResult;
+    }
+
+    private static ItemStack refuse(ServerPlayer player, Level level, ItemStack stack) {
+        PENDING.set(new Pending(player, stack, level.getGameTime(), FoodFinishScope.CupOutcome.REFUSED));
+        return stack;
     }
 }

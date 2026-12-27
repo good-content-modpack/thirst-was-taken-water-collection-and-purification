@@ -54,16 +54,16 @@ public abstract class NativePortableTeapotFactsMixin {
             var blockData = BlockItem.getBlockEntityData(teapot);
             if (blockData == null || blockData.getString("TeaFluidId").isEmpty()) return;
             actual.getCapability(ForgeCapabilities.FLUID_HANDLER_ITEM).ifPresent(handler -> {
-                if (handler.getTanks() < 1 || handler.getFluidInTank(0).getAmount() < 1000) return;
-                var fluid = ForgeRegistries.FLUIDS.getKey(handler.getFluidInTank(0).getFluid());
+                if (handler.getTanks() < 1) return;
+                var tank = handler.getFluidInTank(0).copy();
+                if (tank.getAmount() < 1000) return;
+                var fluid = ForgeRegistries.FLUIDS.getKey(tank.getFluid());
                 if (fluid == null || !blockData.getString("TeaFluidId").equals(fluid.toString())) return;
-                try {
-                    CompoundTag bound = NativeDrinkProduction.base(fluid.toString(), 1000, actual, "portable_pickup");
-                    teapot.getOrCreateTagElement("BlockEntityTag").put(NativeDrinkFacts.BASE_KEY, bound);
-                } catch (RuntimeException unsupported) {
-                    NativeDrinkProduction.unsupported("portable world-source pickup", unsupported);
-                }
+                CompoundTag bound = NativeDrinkProduction.base(fluid.toString(), 1000, actual, "portable_pickup");
+                teapot.getOrCreateTagElement("BlockEntityTag").put(NativeDrinkFacts.BASE_KEY, bound);
             });
+        } catch (RuntimeException unsupported) {
+            NativeDrinkProduction.unsupported("portable world-source pickup", unsupported);
         } finally { water$bucket.remove(); }
     }
 }

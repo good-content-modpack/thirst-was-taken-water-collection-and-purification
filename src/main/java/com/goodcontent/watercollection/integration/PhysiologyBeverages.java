@@ -43,17 +43,18 @@ public final class PhysiologyBeverages implements com.goodcontent.nutritionandme
                 net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
     }
 
-    /** Spice and native Diet whole-Finish listeners yield ONLY after an actual
-     * fully paid KC receipt has a typed Profile owner. This must not replace
-     * manages(), which controls plant-only source/nutrition classification. */
+    /** Whole-Finish listeners yield to a settled typed cup or a refused paid-use
+     * attempt, not merely because static KC provenance looks complete. */
     @Override public boolean completedExternally(net.minecraft.world.item.ItemStack stack) {
         return ownsCompleted(stack);
     }
     public static boolean ownsCompleted(net.minecraft.world.item.ItemStack stack) {
-        var claim = com.goodcontent.watercollection.NativeDrinkFacts.read(stack);
+        var inspection = com.goodcontent.watercollection.NativeDrinkFacts.inspect(stack);
+        if (inspection.invalid()) return true; // no native or typed rewards for a rejected claimed cup
         return NativeCupOwnership.typedWholeCompletion(
                 PlantDrinks.contains(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString()),
-                claim.isPresent(), claim.map(com.goodcontent.watercollection.NativeDrinkFacts.Receipt::complete).orElse(false));
+                com.goodcontent.watercollection.NativeDrinkFacts.isCup(stack),
+                com.goodcontent.watercollection.NativeCupIntake.suppressNativeNutrition(stack));
     }
 
     @Override public java.util.Map<String, Double> plantGains(net.minecraft.world.item.ItemStack stack) {
@@ -180,8 +181,13 @@ public final class PhysiologyBeverages implements com.goodcontent.nutritionandme
         for (var source : sources) {
             java.util.Map<String, Double> canonical;
             if (source.is(Items.MILK_BUCKET)) canonical = ServingVectors.milk().gains();
-            else canonical = ConsumableProfiles.dietGains(event.player(), source)
-                    .orElseThrow(() -> new IllegalStateException("Unresolved paid native drink Diet source"));
+            else {
+                // A physical KC receipt may not have a Diet profile for every ingredient.
+                // No partial vector is merged; KC and Water can still finish the paid cup.
+                var resolved = ConsumableProfiles.dietGains(event.player(), source);
+                if (resolved.isEmpty()) return;
+                canonical = resolved.get();
+            }
             sugar += ConsumableProfiles.servingSugar(source, canonical);
             alcohol += ConsumableProfiles.alcohol(source);
             whole = NativePaidBatch.add(whole, canonical);
@@ -230,7 +236,7 @@ public final class PhysiologyBeverages implements com.goodcontent.nutritionandme
         if (gains.contains(BeverageSpiceDose.MANTISSA) != gains.contains(BeverageSpiceDose.EXPONENT))
             throw new IllegalArgumentException("Incomplete captured Spice dose");
         double wholeUnits = BeverageSpiceDose.decode(gains.getDouble(BeverageSpiceDose.MANTISSA), gains.getDouble(BeverageSpiceDose.EXPONENT));
-        double portionUnits = wholeUnits * BeverageNutrition.fraction(event.from(), event.to());
+        double portionUnits = SpiceBridge.available() ? wholeUnits * BeverageNutrition.fraction(event.from(), event.to()) : 0;
         java.util.Map<String, Double> paid = new java.util.HashMap<>();
         for (NutritionSnapshot.Group group : NutritionSnapshot.Group.values()) {
             double amount = BeverageNutrition.award(gains.getDouble(group.id), event.from(), event.to());
@@ -247,6 +253,9 @@ public final class PhysiologyBeverages implements com.goodcontent.nutritionandme
             com.goodcontent.nutritionandmetabolism.nutrition.CommittedDietIntake.commit(
                     player, portion, nutrition.getBoolean(EDIBLE), event.to() == 1.0, id);
         } else {
+            state.consume(portion.sugar(), SpiceBridge.dietGain(portionUnits), portion.alcohol());
+            com.goodcontent.nutritionandmetabolism.api.BeverageProfiles.updateBlackout(player, state, state.alcohol);
+            SalienceEvents.culinaryEffectsCompleted(player);
             SalienceEvents.beverageFeedback(player, before, sugarBefore, alcoholBefore,
                     nutrition.getBoolean(EDIBLE), event.to() == 1.0);
             MetabolicStateStore.save(player);

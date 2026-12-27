@@ -21,7 +21,7 @@ public abstract class NativeCupChunkLoadMixin {
         if (!NativePlacedCups.known(state)) return;
         String id = saved.getString("id");
         if (id.equals("water_collection:native_drink_cups")
-                || id.equals("DUMMY") && !saved.contains(NativeCupBlockEntity.KEY)) return;
+                || id.equals("DUMMY") && !saved.contains(NativeCupBlockEntity.KEY) && !saved.contains(NativeCupBlockEntity.QUARANTINE_KEY)) return;
         var body = NativeCupBlockEntity.rejectedSavedType(pos, state, saved);
         chunk.addAndRegisterBlockEntity(body);
         ci.setReturnValue(body);

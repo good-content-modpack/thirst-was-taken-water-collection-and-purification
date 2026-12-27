@@ -1,5 +1,6 @@
 package com.goodcontent.watercollection;
 
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import java.util.*;
@@ -39,21 +40,39 @@ public final class NativeCardPaidInputs {
     }
     /** Correlate real extracted items to KC's template-filled native slots BY item identity.
      * Same-ID distinct-NBT stacks queue in payment order; no paid original is doubled. */
-    public static Map<Integer, ItemStack> paidFor(List<ItemStack> nativeSlots) {
+    public static CompoundTag paidFor(List<ItemStack> nativeSlots, List<ItemStack> writtenTemplates) {
         Operation op = CURRENT.get();
-        if (op == null || !op.inserting || op.invalid) return Map.of();
+        if (op == null || !op.inserting || op.invalid) return new CompoundTag();
         Map<Item, ArrayDeque<ItemStack>> byItem = new IdentityHashMap<>();
         for (ItemStack actual : op.extracted)
             byItem.computeIfAbsent(actual.getItem(), ignored -> new ArrayDeque<>()).addLast(actual);
-        Map<Integer, ItemStack> result = new HashMap<>();
-        for (int slot = 0; slot < nativeSlots.size(); slot++) {
-            ItemStack template = nativeSlots.get(slot);
+        CompoundTag result = new CompoundTag();
+        for (int slot = 0; slot < Math.min(nativeSlots.size(), writtenTemplates.size()); slot++) {
+            ItemStack template = writtenTemplates.get(slot);
             if (template.isEmpty()) continue;
+            ItemStack inserted = nativeSlots.get(slot);
             ArrayDeque<ItemStack> originals = byItem.get(template.getItem());
-            if (template.getCount() != 1 || originals == null || originals.isEmpty()) return Map.of();
-            result.put(slot, originals.removeFirst());
+            if (inserted.getCount() != 1 || !inserted.is(template.getItem()) || originals == null || originals.isEmpty())
+                return new CompoundTag();
+            result.put(Integer.toString(slot), originals.removeFirst().save(new CompoundTag()));
         }
-        if (byItem.values().stream().anyMatch(q -> !q.isEmpty())) return Map.of();
-        return Map.copyOf(result);
+        if (byItem.values().stream().anyMatch(q -> !q.isEmpty())) return new CompoundTag();
+        return boundedPayment(result);
+    }
+
+    static CompoundTag boundedPayment(CompoundTag paidSlots) {
+        return mergePayment(new CompoundTag(), paidSlots);
+    }
+
+    /** Retain untouched facts if the combined paid map cannot fit. Replaced slots were already cleared. */
+    public static CompoundTag mergePayment(CompoundTag untouched, CompoundTag paidSlots) {
+        CompoundTag candidate = untouched.copy().merge(paidSlots);
+        try {
+            NativeDrinkFacts.validate(candidate);
+            return candidate;
+        } catch (IllegalArgumentException unsupported) {
+            NativeDrinkProduction.unsupported("card actual paid slot map", unsupported);
+            return untouched;
+        }
     }
 }

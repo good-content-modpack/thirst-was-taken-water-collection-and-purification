@@ -1,5 +1,6 @@
 package com.goodcontent.watercollection.mixin;
 
+import com.goodcontent.watercollection.WaterQuality;
 import dev.ghen.thirst.content.purity.WaterPurity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.material.Fluids;
@@ -19,7 +20,7 @@ public abstract class WaterBucketQualityMixin {
     @Inject(method = "getFluid", at = @At("RETURN"), cancellable = true)
     private void waterSurvival$read(CallbackInfoReturnable<FluidStack> cir) {
         FluidStack fluid = cir.getReturnValue();
-        if (!fluid.isEmpty() && fluid.getFluid() == Fluids.WATER) {
+        if (!fluid.isEmpty() && fluid.getFluid() == Fluids.WATER && WaterQuality.explicit(container.getTag())) {
             cir.setReturnValue(WaterPurity.addPurity(fluid.copy(), WaterPurity.getPurity(container.copy())));
         }
     }

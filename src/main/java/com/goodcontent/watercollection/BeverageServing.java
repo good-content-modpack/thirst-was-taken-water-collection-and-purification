@@ -2,6 +2,7 @@ package com.goodcontent.watercollection;
 
 import com.goodcontent.watercollection.api.BeverageEvents;
 import com.goodcontent.watercollection.api.ServingEffects;
+import com.goodcontent.watercollection.integration.BeverageSpiceDose;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
@@ -29,6 +30,7 @@ record BeverageServing(String source, int food, float saturation, CompoundTag nu
     }
 
     static BeverageServing purchase(ServerPlayer player, ItemStack stack, DrinkCatalogue.Drink drink) {
+        if (!PlantDrinkActions.availableForPurchase(drink.action())) return null;
         var properties = stack.getItem().getFoodProperties(stack, player);
         int food = properties == null ? 0 : properties.getNutrition();
         float saturation = properties == null ? 0 : food * properties.getSaturationModifier() * 2;
@@ -109,17 +111,20 @@ record BeverageServing(String source, int food, float saturation, CompoundTag nu
         ListTag list = data.getList("effects", Tag.TAG_COMPOUND);
         if (list.size() > 16 || list.size() != ((ListTag) data.get("effects")).size()) return null;
         List<DrinkCatalogue.Effect> effects = new ArrayList<>();
+        var seen = new java.util.HashSet<ResourceLocation>();
         for (Tag raw : list) {
             CompoundTag e = (CompoundTag) raw;
             if (!e.contains("id", Tag.TAG_STRING) || !e.contains("duration", Tag.TAG_INT) || !e.contains("amplifier", Tag.TAG_INT)) return null;
             String id = e.getString("id"); int duration = e.getInt("duration"), amplifier = e.getInt("amplifier");
-            if (id.length() > 128 || ResourceLocation.tryParse(id) == null || duration < 1 || duration > 1200000 || amplifier < 0 || amplifier > 31) return null;
+            ResourceLocation effectId = id.length() <= 128 ? ResourceLocation.tryParse(id) : null;
+            if (effectId == null || effectId.toString().length() > 128 || !seen.add(effectId)
+                    || duration < 1 || duration > 1200000 || amplifier < 0 || amplifier > 31) return null;
             // A removed provider must not turn a partially read serving into hydration without its costs.
-            if (!ForgeRegistries.MOB_EFFECTS.containsKey(new ResourceLocation(id))
-                    || ForgeRegistries.MOB_EFFECTS.getValue(new ResourceLocation(id)).isInstantenous()) return null;
-            effects.add(new DrinkCatalogue.Effect(id, duration, amplifier, 1));
+            if (!ForgeRegistries.MOB_EFFECTS.containsKey(effectId)) return null;
+            var effect = ForgeRegistries.MOB_EFFECTS.getValue(effectId);
+            if (effect == null || effect.isInstantenous()) return null;
+            effects.add(new DrinkCatalogue.Effect(effectId.toString(), duration, amplifier, 1));
         }
-        if (effects.stream().map(DrinkCatalogue.Effect::id).distinct().count() != effects.size()) return null;
         // All chance/group draws and native harmful amplifier choices have already happened.
         // Restrict fresh purchases and old paid reserves alike, without re-paying or re-rolling.
         ResourceLocation paidSource = new ResourceLocation(source);
@@ -145,6 +150,11 @@ record BeverageServing(String source, int food, float saturation, CompoundTag nu
                 CompoundTag diet = nutrition.getCompound(key);
                 if (diet.getAllKeys().size() > 16) return false;
                 for (String group : diet.getAllKeys()) if (group.length() > 64 || !bounded(diet, group)) return false;
+                if (diet.contains(BeverageSpiceDose.MANTISSA) != diet.contains(BeverageSpiceDose.EXPONENT)) return false;
+                if (diet.contains(BeverageSpiceDose.MANTISSA)) try {
+                    if (BeverageSpiceDose.decode(diet.getDouble(BeverageSpiceDose.MANTISSA),
+                            diet.getDouble(BeverageSpiceDose.EXPONENT)) > BeverageSpiceDose.MAX_PAYABLE_UNITS) return false;
+                } catch (IllegalArgumentException invalid) { return false; }
             } else if (!(key.equals("sugar") || key.equals("alcohol")) || !bounded(nutrition, key)) return false;
         }
         return true;

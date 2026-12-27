@@ -9,6 +9,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -32,8 +33,13 @@ public abstract class NativeStockpotFactsMixin {
     @Unique private CompoundTag water$base = new CompoundTag();
     @Unique private CompoundTag water$pendingBase = new CompoundTag();
     @Unique private CompoundTag water$inputs = new CompoundTag();
-    @Unique private ItemStack water$pendingIngredient = ItemStack.EMPTY;
+    @Unique private Item water$pendingIngredient;
+    @Unique private CompoundTag water$pendingInputs;
     @Unique private int water$pendingSlot = -1;
+
+    @Unique private void water$clearPendingIngredient() {
+        water$pendingIngredient = null; water$pendingInputs = null; water$pendingSlot = -1;
+    }
 
     @Inject(method = "addSoupBase(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;)Z", at = @At("HEAD"), require = 1)
     private void water$baseHead(Level level, LivingEntity actor, ItemStack source, CallbackInfoReturnable<Boolean> ci) {
@@ -66,48 +72,45 @@ public abstract class NativeStockpotFactsMixin {
     }
     @Inject(method = "setStatus(I)V", at = @At("RETURN"), require = 1)
     private void water$reset(int next, CallbackInfo ci) {
-        if (next == 0) { water$base = new CompoundTag(); water$inputs = new CompoundTag(); water$pendingIngredient = ItemStack.EMPTY; water$pendingSlot = -1; }
+        if (next == 0) { water$base = new CompoundTag(); water$inputs = new CompoundTag(); water$clearPendingIngredient(); }
     }
     @Inject(method = "addIngredient(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;)Z", at = @At("HEAD"), require = 1)
     private void water$inputHead(Level level, LivingEntity actor, ItemStack source, CallbackInfoReturnable<Boolean> ci) {
-        water$pendingIngredient = ItemStack.EMPTY; water$pendingSlot = -1;
+        water$clearPendingIngredient();
         if (level.isClientSide || source.isEmpty()) return;
         List<ItemStack> slots = getInputs();
         for (int i = 0; i < slots.size(); i++) if (slots.get(i).isEmpty()) {
             water$pendingSlot = i;
-            try {
-                NativeDrinkFacts.validateStack(source);
-                water$pendingIngredient = source.copyWithCount(1);
-            } catch (RuntimeException unsupported) { NativeDrinkProduction.unsupported("stockpot input", unsupported); }
+            water$pendingIngredient = source.getItem();
+            water$pendingInputs = NativeDrinkProduction.preflightPaidSlot(water$inputs, i, source);
             break;
         }
     }
     @Inject(method = "addIngredient(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/item/ItemStack;)Z", at = @At("RETURN"), require = 1)
     private void water$inputReturn(Level level, LivingEntity actor, ItemStack source, CallbackInfoReturnable<Boolean> ci) {
         if (!level.isClientSide && ci.getReturnValueZ() && water$pendingSlot >= 0
-                && water$pendingSlot < getInputs().size() && !water$pendingIngredient.isEmpty()) {
+                && water$pendingSlot < getInputs().size() && water$pendingInputs != null) {
             ItemStack actual = getInputs().get(water$pendingSlot);
-            if (!actual.isEmpty() && actual.getCount() == 1 && actual.is(water$pendingIngredient.getItem())) {
-                water$inputs.put(Integer.toString(water$pendingSlot),
-                        NativeDrinkFacts.bounded(water$pendingIngredient.save(new CompoundTag())));
+            if (actual.getCount() == 1 && actual.is(water$pendingIngredient)) {
+                water$inputs = water$pendingInputs;
                 ((StockpotBlockEntity)(Object)this).setChanged();
             }
         }
-        water$pendingIngredient = ItemStack.EMPTY; water$pendingSlot = -1;
+        water$clearPendingIngredient();
     }
-    @Inject(method = "addAllIngredients(Ljava/util/List;Lnet/minecraft/world/entity/LivingEntity;)V", at = @At("RETURN"), require = 1)
+    @Inject(method = "addAllIngredients(Ljava/util/List;Lnet/minecraft/world/entity/LivingEntity;)V", at = @At("TAIL"), require = 1)
     private void water$cardActualPaidInputs(List<ItemStack> cardTemplates, LivingEntity actor, CallbackInfo ci) {
-        var actualPaid = NativeCardPaidInputs.paidFor(getInputs());
-        if (actualPaid.isEmpty()) {
-            if (getInputs().stream().anyMatch(stack -> !stack.isEmpty()))
-                NativeDrinkProduction.unsupported("card input payment", new IllegalStateException("No matching actual inventory extraction"));
-            return;
+        var owner = (StockpotBlockEntity)(Object)this;
+        if (owner.getLevel() == null || owner.getLevel().isClientSide()) return;
+        // KC's successful tail has overwritten the nonempty template slots. Even if
+        // the new payment is unresolved, no old original may describe those slots.
+        CompoundTag untouched = water$inputs.copy();
+        for (int slot = 0; slot < Math.min(cardTemplates.size(), getInputs().size()); slot++) {
+            if (!cardTemplates.get(slot).isEmpty()) untouched.remove(Integer.toString(slot));
         }
-        CompoundTag captured = new CompoundTag();
-        actualPaid.forEach((slot, paid) -> captured.put(Integer.toString(slot),
-                NativeDrinkFacts.bounded(paid.save(new CompoundTag()))));
-        water$inputs = NativeDrinkFacts.bounded(captured);
-        ((StockpotBlockEntity)(Object)this).setChanged();
+        var actualPaid = NativeCardPaidInputs.paidFor(getInputs(), cardTemplates);
+        water$inputs = actualPaid.isEmpty() ? untouched : NativeCardPaidInputs.mergePayment(untouched, actualPaid);
+        owner.setChanged();
     }
     @Inject(method = "removeIngredient(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;)Z", at = @At("RETURN"), require = 1)
     private void water$inputRemoved(Level level, LivingEntity actor, CallbackInfoReturnable<Boolean> ci) {
@@ -132,8 +135,8 @@ public abstract class NativeStockpotFactsMixin {
         if (tag.contains(NativeDrinkFacts.INPUTS_KEY) && !tag.contains(NativeDrinkFacts.INPUTS_KEY, Tag.TAG_COMPOUND))
             throw new IllegalArgumentException("Corrupt known stockpot input type");
         water$base = NativeDrinkFacts.bounded(tag.getCompound(NativeDrinkFacts.BASE_KEY));
-        water$inputs = NativeDrinkFacts.bounded(tag.getCompound(NativeDrinkFacts.INPUTS_KEY));
-        water$pendingBase = new CompoundTag(); water$pendingIngredient = ItemStack.EMPTY; water$pendingSlot = -1;
+        water$inputs = NativeDrinkProduction.readPaidSlots(tag.getCompound(NativeDrinkFacts.INPUTS_KEY), getInputs().size());
+        water$pendingBase = new CompoundTag(); water$clearPendingIngredient();
     }
     @Redirect(method = "applyRecipe(Lnet/minecraft/world/level/Level;Lcom/github/ysbbbbbb/kaleidoscopecookery/crafting/container/StockpotContainer;Lcom/github/ysbbbbbb/kaleidoscopecookery/crafting/recipe/StockpotRecipe;)V",
             at = @At(value = "FIELD", target = "Lcom/github/ysbbbbbb/kaleidoscopecookery/blockentity/kitchen/StockpotBlockEntity;result:Lnet/minecraft/world/item/ItemStack;", opcode = Opcodes.PUTFIELD), require = 1)

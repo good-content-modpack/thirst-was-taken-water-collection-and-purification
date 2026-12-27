@@ -88,10 +88,37 @@ public final class NativeDrinkFacts {
     }
     public static boolean isCup(ItemStack stack) { return !stack.isEmpty() && isCupId(WaterSources.id(stack)); }
     public static boolean isCupId(String id) { return NativeCupYield.isCupId(id); }
+
+    /** A single held filled cup cannot pay for a BlockStateTag-created stack. */
+    static boolean singleCupPlacementCounts(CompoundTag overrides, String cups, String filled) {
+        return singleCupCount(overrides, cups) && singleCupCount(overrides, filled);
+    }
+    private static boolean singleCupCount(CompoundTag overrides, String property) {
+        Tag value = overrides.get(property);
+        return value == null || "1".equals(value.getAsString());
+    }
+
+    public record Inspection(Optional<Receipt> receipt, boolean invalid) {}
+
+    public static Inspection inspect(ItemStack stack) {
+        if (stack.isEmpty() || !stack.hasTag() || !stack.getTag().contains(KEY))
+            return new Inspection(Optional.empty(), false);
+        return inspect(WaterSources.id(stack), stack.getTag());
+    }
+
+    static Inspection inspect(String item, CompoundTag tag) {
+        try { return new Inspection(read(item, tag), false); }
+        catch (RuntimeException badReceipt) { return new Inspection(Optional.empty(), true); }
+    }
+
     public static Optional<Receipt> read(ItemStack stack) {
-        if (!isCup(stack) || !stack.hasTag() || !stack.getTag().contains(KEY)) return Optional.empty();
-        if (!stack.getTag().contains(KEY, Tag.TAG_COMPOUND)) throw new IllegalArgumentException("Corrupt claimed native cup receipt type");
-        CompoundTag data = bounded(stack.getTag().getCompound(KEY));
+        return stack.isEmpty() ? Optional.empty() : read(WaterSources.id(stack), stack.getTag());
+    }
+
+    private static Optional<Receipt> read(String item, CompoundTag tag) {
+        if (!isCupId(item) || tag == null || !tag.contains(KEY)) return Optional.empty();
+        if (!tag.contains(KEY, Tag.TAG_COMPOUND)) throw new IllegalArgumentException("Corrupt claimed native cup receipt type");
+        CompoundTag data = bounded(tag.getCompound(KEY));
         if (data.getAllKeys().size() != 9 || data.getInt("v") != 1
                 || !data.contains("v", Tag.TAG_INT) || !data.contains("route", Tag.TAG_STRING)
                 || !data.contains("output", Tag.TAG_STRING) || !data.contains("yield", Tag.TAG_INT)
@@ -100,19 +127,23 @@ public final class NativeDrinkFacts {
                 || !data.contains("unresolved", Tag.TAG_BYTE))
             throw new IllegalArgumentException("Malformed claimed native cup receipt");
         String output = data.getString("output");
-        if (!output.equals(WaterSources.id(stack))) throw new IllegalArgumentException("Native cup receipt/item mismatch");
+        if (!output.equals(item)) throw new IllegalArgumentException("Native cup receipt/item mismatch");
         CompoundTag baseTag = data.getCompound("base");
-        ItemStack base = baseTag.isEmpty() ? ItemStack.EMPTY : ItemStack.of(baseTag);
-        if (!baseTag.isEmpty() && base.isEmpty()) throw new IllegalArgumentException("Corrupt claimed paid base identity");
+        if (!baseTag.isEmpty()) requireOneStackTag(baseTag);
         ListTag rows = data.getList("inputs", Tag.TAG_COMPOUND);
         if (rows.size() != ((ListTag)data.get("inputs")).size() || rows.size() > 9)
             throw new IllegalArgumentException("Invalid native drink input list");
-        List<PaidInput> paid = new ArrayList<>();
         for (Tag raw : rows) {
             CompoundTag row = (CompoundTag) raw;
             if (row.getAllKeys().size() != 2 || !row.contains("slot", Tag.TAG_INT) || !row.contains("stack", Tag.TAG_COMPOUND))
                 throw new IllegalArgumentException("Malformed paid native input");
-            paid.add(new PaidInput(row.getInt("slot"), ItemStack.of(row.getCompound("stack"))));
+            requireOneStackTag(row.getCompound("stack"));
+        }
+        ItemStack base = baseTag.isEmpty() ? ItemStack.EMPTY : decodeOneStack(baseTag);
+        List<PaidInput> paid = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.getCompound(i);
+            paid.add(new PaidInput(row.getInt("slot"), decodeOneStack(row.getCompound("stack"))));
         }
         Receipt receipt = new Receipt(data.getString("route"), output, data.getInt("yield"),
                 data.getString("fluid"), data.getInt("millibuckets"), base, paid);
@@ -124,6 +155,7 @@ public final class NativeDrinkFacts {
         if (!isCup(nativeResult) || nativeResult.getCount() != receipt.yield()
                 || !WaterSources.id(nativeResult).equals(receipt.output()))
             throw new IllegalArgumentException("Native output disagrees with actual physical receipt");
+        validateStack(nativeResult);
         ItemStack output = nativeResult.copy();
         if (output.hasTag() && output.getTag().contains(KEY)) throw new IllegalArgumentException("Native cup already claimed");
         CompoundTag data = new CompoundTag();
@@ -139,7 +171,42 @@ public final class NativeDrinkFacts {
         }
         data.put("inputs", inputs);
         output.getOrCreateTag().put(KEY, bounded(data));
+        validateClaimedCup(output);
         return output;
+    }
+
+    static void validateClaimedCup(ItemStack cup) {
+        // Admission must fit the in-hand stack and the exact one-entry placement envelope.
+        validateStack(cup);
+        validateClaimedCupTag(WaterSources.id(cup), cup.copyWithCount(1).save(new CompoundTag()));
+    }
+
+    static void validateClaimedCupTag(String item, CompoundTag serializedCup) {
+        if (!serializedCup.getCompound("tag").contains(KEY, Tag.TAG_COMPOUND)
+                || NativeCupQueue.unknown(0).preflightAppend(item, true, () -> serializedCup).isEmpty())
+            throw new IllegalArgumentException("Claimed cup does not fit a persisted slot");
+    }
+
+    /** Validate the raw shape before ItemStack.of can coerce the count or silently drop metadata. */
+    static String requireOneStackTag(CompoundTag source) {
+        if (!source.contains("Count", Tag.TAG_BYTE) || source.getByte("Count") != 1
+                || !source.contains("id", Tag.TAG_STRING)
+                || source.contains("tag") && !source.contains("tag", Tag.TAG_COMPOUND)
+                || source.contains("ForgeCaps") && !source.contains("ForgeCaps", Tag.TAG_COMPOUND))
+            throw new IllegalArgumentException("Malformed paid single-item stack");
+        String id = source.getString("id");
+        var parsed = ResourceLocation.tryParse(id);
+        if (parsed == null || parsed.getPath().isEmpty() || !id.equals(parsed.toString()) || id.equals("minecraft:air"))
+            throw new IllegalArgumentException("Invalid paid item identity");
+        return id;
+    }
+
+    static ItemStack decodeOneStack(CompoundTag serialized) {
+        String id = requireOneStackTag(serialized);
+        ItemStack stack = ItemStack.of(bounded(serialized));
+        if (stack.isEmpty() || stack.getCount() != 1 || !id.equals(WaterSources.id(stack)))
+            throw new IllegalArgumentException("Unknown or replaced paid item identity");
+        return stack;
     }
     /** Bound raw tag and serialized stack BEFORE ItemStack.copy deep-copies its NBT. */
     public static void validateStack(ItemStack original) {

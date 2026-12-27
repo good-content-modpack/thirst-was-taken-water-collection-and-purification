@@ -11,6 +11,7 @@ final class WaterDrinking {
     private WaterDrinking() {}
 
     static boolean sip(ServerPlayer player, Supplier<PlayerWaterReserve.Reserve> purchase, int purchaseLimit) {
+        if (!player.isAlive() || player.isSpectator()) return false;
         long operation = WaterDiagnostics.begin();
         var thirst = player.getCapability(ModCapabilities.PLAYER_THIRST).resolve().orElse(null);
         if (thirst == null || thirst.getThirst() >= 20) {
@@ -44,16 +45,18 @@ final class WaterDrinking {
             quenched += result.quenchedRestored();
             missing -= result.thirstRestored();
             purified |= result.thirstRestored() > 0 && reserve.beverage() == null && reserve.purity() == WaterPurity.MAX_PURITY;
-            reserve = result.bottleCompleted() ? null : reserve.progress(result.remainingFraction());
+            // Never store or publish a position earlier than the paid serving's saved cursor.
+            double to = result.bottleCompleted() ? 1 : Math.max(purchased.consumed(), result.remainingFraction());
+            reserve = result.bottleCompleted() ? null : reserve.progress(to);
             PlayerWaterReserve.write(player, reserve);
             if (purchased.beverage() != null && result.thirstRestored() > 0)
-                purchased.beverage().release(player, purchased.consumed(), result.bottleCompleted() ? 1 : result.remainingFraction());
+                purchased.beverage().release(player, purchased.consumed(), to);
             if (WaterDiagnostics.LOG.traceEnabled("fraction")) {
                 var context = new com.goodcontent.watercollection.diagnostics.PlaytestLog.Context("server",
                     player.serverLevel().dimension().location().toString(), player.serverLevel().getGameTime(), player.getUUID().toString(), "");
                 WaterDiagnostics.LOG.trace("fraction", "reserve.fraction", context, "observed", result.bottleCompleted() ? "completed" : "partial",
                     () -> com.goodcontent.watercollection.diagnostics.PlaytestLog.fields("operation", operation,
-                        "from", purchased.consumed(), "to", result.bottleCompleted() ? 1 : result.remainingFraction()));
+                        "from", purchased.consumed(), "to", to));
             }
             if (result.thirstRestored() == 0) { stopReason = "no_fraction_progress"; break; }
         }

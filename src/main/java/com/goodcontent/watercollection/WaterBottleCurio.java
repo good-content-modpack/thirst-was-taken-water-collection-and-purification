@@ -10,6 +10,7 @@ import net.minecraft.world.item.alchemy.PotionUtils;
 import net.minecraft.world.item.alchemy.Potions;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.ModList;
 import net.p3pp3rf1y.sophisticatedbackpacks.api.CapabilityBackpackWrapper;
 import net.p3pp3rf1y.sophisticatedbackpacks.backpack.BackpackItem;
 import top.theillusivec4.curios.api.CuriosApi;
@@ -63,15 +64,7 @@ public final class WaterBottleCurio {
             }
         }));
         if (emptyBottles.isEmpty()) return;
-        CuriosApi.getCuriosInventory(player).ifPresent(handler -> handler.getStacksHandler(BACKPACK_SLOT).ifPresent(slot -> {
-            if (slot.getStacks().getSlots() == 0) return;
-            final ItemStack backpack = slot.getStacks().getStackInSlot(0);
-            if (!(backpack.getItem() instanceof BackpackItem)) return;
-            backpack.getCapability(CapabilityBackpackWrapper.getCapabilityInstance()).ifPresent(wrapper -> {
-                final ItemStack remainder = wrapper.getInventoryHandler().insertItem(emptyBottles.copy(), false);
-                emptyBottles.setCount(remainder.getCount());
-            });
-        }));
+        if (ModList.get().isLoaded("sophisticatedbackpacks")) BackpackReturn.insert(player, emptyBottles);
         for (int index = 0; index < 9 && !emptyBottles.isEmpty(); index++) {
             final ItemStack current = player.getInventory().getItem(index);
             if (!current.isEmpty() && !ItemStack.isSameItemSameTags(current, emptyBottles)) continue;
@@ -86,6 +79,21 @@ public final class WaterBottleCurio {
             emptyBottles.shrink(inserted);
         }
         if (!emptyBottles.isEmpty()) player.drop(emptyBottles, false);
+    }
+
+    // Keep optional class references out of the post-debit remainder path when absent.
+    private static final class BackpackReturn {
+        static void insert(ServerPlayer player, ItemStack vessels) {
+            CuriosApi.getCuriosInventory(player).ifPresent(handler -> handler.getStacksHandler(BACKPACK_SLOT).ifPresent(slot -> {
+                if (slot.getStacks().getSlots() == 0) return;
+                ItemStack backpack = slot.getStacks().getStackInSlot(0);
+                if (!(backpack.getItem() instanceof BackpackItem)) return;
+                backpack.getCapability(CapabilityBackpackWrapper.getCapabilityInstance()).ifPresent(wrapper -> {
+                    ItemStack remainder = wrapper.getInventoryHandler().insertItem(vessels.copy(), false);
+                    vessels.setCount(remainder.getCount());
+                });
+            }));
+        }
     }
 
     public static boolean isWaterBottle(ItemStack stack) {

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WaterBottleConsumptionTest {
@@ -59,6 +60,24 @@ class WaterBottleConsumptionTest {
         var result = WaterBottleConsumption.calculate(1, 6, 8, 0.99D);
         assertTrue(result.bottleCompleted());
         assertEquals(1, result.quenchedRestored());
+    }
+
+    @Test
+    void persistedNearCompletionNeverRestartsOrGrantsAnotherSip() {
+        double fraction = Math.nextDown(1.0D);
+        var saved = new net.minecraft.nbt.CompoundTag();
+        saved.putInt("version", 1); saved.putInt("thirst", 6); saved.putInt("quenched", 8);
+        saved.putDouble("consumed", fraction); saved.putInt("purity", 3);
+        var loaded = PlayerWaterReserve.decode(saved);
+        assertNotNull(loaded);
+        assertEquals(fraction, WaterBottleConsumption.normalizeFraction(loaded.consumed()));
+        var result = WaterBottleConsumption.calculate(20, loaded.thirst(), loaded.quenched(), loaded.consumed());
+        assertTrue(result.bottleCompleted());
+        assertEquals(0, result.thirstRestored());
+        assertEquals(0, result.quenchedRestored());
+        assertEquals(0.0D, result.remainingFraction());
+        var untouched = WaterBottleConsumption.calculate(0, 6, 8, fraction);
+        assertEquals(fraction, untouched.remainingFraction());
     }
 
     @Test

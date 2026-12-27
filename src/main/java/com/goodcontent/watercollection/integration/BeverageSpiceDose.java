@@ -5,6 +5,8 @@ package com.goodcontent.watercollection.integration;
  * A bounded mantissa/exponent pair preserves every finite nonnegative IEEE754 dose.
  * Each actual paid portion resolves units*fraction, then applies its own gain/HP cap. */
 public final class BeverageSpiceDose {
+    /** Current upper bound of the Diet and Spice paid-portion APIs, independent of codec range. */
+    public static final double MAX_PAYABLE_UNITS = 10_000;
     public static final String MANTISSA = "spices_and_seasoning:units_mantissa";
     public static final String EXPONENT = "spices_and_seasoning:units_exponent";
     private BeverageSpiceDose() {}
