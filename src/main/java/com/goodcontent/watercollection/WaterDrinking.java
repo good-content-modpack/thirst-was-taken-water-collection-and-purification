@@ -22,15 +22,16 @@ final class WaterDrinking {
         int thirstBefore = 20 - missing;
         var reserve = PlayerWaterReserve.read(player);
         PlayerWaterReserve.write(player, reserve);
-        int restored = 0, quenched = 0, purchases = 0;
+        int restored = 0, quenched = 0;
+        var purchases = new PurchaseBudget<>(purchase, purchaseLimit);
         boolean purified = false;
         String stopReason = "thirst_satisfied";
         while (missing > 0) {
             if (reserve == null) {
-                if (purchases++ >= purchaseLimit) { stopReason = "purchase_limit"; break; }
-                reserve = purchase.get();
+                if (purchases.exhausted()) { stopReason = "purchase_limit"; break; }
+                reserve = purchases.attempt();
                 if (reserve == null) { stopReason = "source_unavailable"; break; }
-                WaterDiagnostics.outcome(player, operation, "reserve.purchase", "admitted", "paid_portion_returned", 0, 0, purchases);
+                WaterDiagnostics.outcome(player, operation, "reserve.purchase", "admitted", "paid_portion_returned", 0, 0, purchases.attempts());
                 if (reserve.beverage() == null && !WaterPurity.givePurityEffects(player, reserve.purity())) {
                     reserve = null;
                     stopReason = "purity_veto";
@@ -70,7 +71,21 @@ final class WaterDrinking {
             WaterDiagnostics.LOG.debug("transaction", "hydration.observed", WaterDiagnostics.context(player), "observed", "native_meter",
                 () -> com.goodcontent.watercollection.diagnostics.PlaytestLog.fields("operation", operation, "before", thirstBefore, "after", thirstAfter));
         }
-        WaterDiagnostics.outcome(player, operation, "sip.outcome", restored > 0 ? "released" : "rejected", stopReason, restored, quenched, purchases);
+        WaterDiagnostics.outcome(player, operation, "sip.outcome", restored > 0 ? "released" : "rejected", stopReason, restored, quenched, purchases.attempts());
         return restored > 0;
+    }
+
+    static final class PurchaseBudget<T> {
+        private final Supplier<T> source;
+        private final int limit;
+        private int attempts;
+        PurchaseBudget(Supplier<T> source, int limit) { this.source = source; this.limit = limit; }
+        boolean exhausted() { return attempts >= limit; }
+        int attempts() { return attempts; }
+        T attempt() {
+            if (exhausted()) return null;
+            ++attempts;
+            return source.get();
+        }
     }
 }

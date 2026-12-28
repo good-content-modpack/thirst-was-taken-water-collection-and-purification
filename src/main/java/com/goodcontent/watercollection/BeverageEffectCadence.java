@@ -15,22 +15,29 @@ public final class BeverageEffectCadence {
             "minecraft:wither", "brewinandchewin:sweet_heart", "farmersdelight:comfort");
     private BeverageEffectCadence() {}
 
-    static void manage(ServerPlayer player, MobEffect effect, int amplifier, boolean continuing) {
-        String id = ForgeRegistries.MOB_EFFECTS.getKey(effect).toString();
-        if (!PERIODIC.contains(id)) return;
+    static void extend(ServerPlayer player, MobEffect effect, int amplifier, int previousDuration) {
+        var key = ForgeRegistries.MOB_EFFECTS.getKey(effect);
+        if (key == null || !PERIODIC.contains(key.toString())) return;
+        String id = key.toString();
         CompoundTag clocks = player.getPersistentData().getCompound(KEY);
-        CompoundTag clock = clocks.getCompound(id);
-        if (!continuing || clock.getInt("amplifier") != amplifier) clock = new CompoundTag();
+        if (clocks.contains(id) && clocks.getCompound(id).getInt("amplifier") == amplifier) return;
+        CompoundTag clock = new CompoundTag();
         clock.putInt("amplifier", amplifier);
+        clock.putInt("phase", nativePhase(previousDuration));
         clocks.put(id, clock);
         player.getPersistentData().put(KEY, clocks);
     }
 
+    // 4000 is a common multiple of all authored base periods (20,25,40,50,80).
+    static int nativePhase(int nativeDuration) { return Math.floorMod(nativeDuration - 1, 4000) + 1; }
+    static int nextPhase(int phase) { return nativePhase(phase - 1); }
+
     /** Called at the real native effect tick, not an additional healing/damage tick. */
     public static boolean shouldTick(LivingEntity entity, MobEffect effect, int duration, int amplifier) {
         if (!(entity instanceof ServerPlayer player)) return effect.isDurationEffectTick(duration, amplifier);
-        String id = ForgeRegistries.MOB_EFFECTS.getKey(effect).toString();
-        if (!PERIODIC.contains(id)) return effect.isDurationEffectTick(duration, amplifier);
+        var key = ForgeRegistries.MOB_EFFECTS.getKey(effect);
+        if (key == null || !PERIODIC.contains(key.toString())) return effect.isDurationEffectTick(duration, amplifier);
+        String id = key.toString();
         CompoundTag clocks = player.getPersistentData().getCompound(KEY);
         if (!clocks.contains(id)) return effect.isDurationEffectTick(duration, amplifier);
         CompoundTag clock = clocks.getCompound(id);
@@ -38,16 +45,23 @@ public final class BeverageEffectCadence {
             clocks.remove(id);
             return effect.isDurationEffectTick(duration, amplifier);
         }
+        if (clock.contains("phase", net.minecraft.nbt.Tag.TAG_INT)) {
+            int phase = nativePhase(clock.getInt("phase"));
+            clock.putInt("phase", nextPhase(phase));
+            return effect.isDurationEffectTick(phase, amplifier);
+        }
+        // Preserve the already-running cadence of a saved legacy clock until its effect ends.
         int elapsed = Math.floorMod(clock.getInt("elapsed"), 4000) + 1;
-        // 4000 is a common multiple of all authored base periods (20,25,40,50,80).
         clock.putInt("elapsed", elapsed);
         return effect.isDurationEffectTick(elapsed, amplifier);
     }
 
     public static void ended(LivingEntity entity, MobEffect effect) {
         if (entity instanceof ServerPlayer player) {
-            String id = ForgeRegistries.MOB_EFFECTS.getKey(effect).toString();
-            player.getPersistentData().getCompound(KEY).remove(id);
+            var key = ForgeRegistries.MOB_EFFECTS.getKey(effect);
+            if (key != null && PERIODIC.contains(key.toString())) {
+                player.getPersistentData().getCompound(KEY).remove(key.toString());
+            }
         }
     }
 }

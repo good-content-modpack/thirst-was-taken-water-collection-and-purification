@@ -35,20 +35,31 @@ final class EffectRestrictionRegistry<K> {
     synchronized Optional<Selected<K>> restrict(K source, Selected<K> selected) {
         Objects.requireNonNull(source, "Null paid source ID"); Objects.requireNonNull(selected, "Null selected effect");
         frozen = true;
-        Optional<Selected<K>> restricted = apply(source, selected);
-        // Old paid reserves are re-read, not rerolled. Reject providers whose bounds compound on re-read.
-        if (restricted.isPresent() && !restricted.get().equals(selected) && !restricted.equals(apply(source, restricted.get())))
-            throw new IllegalStateException("Non-idempotent serving effect restriction provider");
-        return restricted;
-    }
-    private Optional<Selected<K>> apply(K source, Selected<K> selected) {
-        int duration = selected.duration(), amplifier = selected.amplifier();
-        boolean suppressed = false;
-        for (var entry : rules.entrySet()) {
-            // Every provider sees the same selected entitlement; composition cannot depend on owner order.
-            Bounds bounds = Objects.requireNonNull(entry.getValue().restrict(source, selected), "Null effect restriction from " + entry.getKey());
-            suppressed |= bounds.suppress(); duration = Math.min(duration, bounds.maxDuration()); amplifier = Math.min(amplifier, bounds.maxAmplifier());
+        // Take simultaneous minima each round: a cap from one rule can activate another rule.
+        // Do not allow individually admissible but pathologically interacting rules to stall a tick.
+        for (int round = 0; round < 64; round++) {
+            int duration = selected.duration(), amplifier = selected.amplifier();
+            boolean suppressed = false;
+            for (var entry : rules.entrySet()) {
+                Optional<Selected<K>> reduced = apply(entry.getValue(), entry.getKey(), source, selected);
+                if (reduced.isEmpty()) { suppressed = true; continue; }
+                var own = reduced.get();
+                if (!own.equals(selected) && !reduced.equals(apply(entry.getValue(), entry.getKey(), source, own))) {
+                    throw new IllegalStateException("Non-idempotent serving effect restriction provider " + entry.getKey());
+                }
+                duration = Math.min(duration, own.duration());
+                amplifier = Math.min(amplifier, own.amplifier());
+            }
+            if (suppressed) return Optional.empty();
+            if (duration == selected.duration() && amplifier == selected.amplifier()) return Optional.of(selected);
+            selected = new Selected<>(selected.id(), duration, amplifier);
         }
-        return suppressed || duration == 0 ? Optional.empty() : Optional.of(new Selected<>(selected.id(), duration, amplifier));
+        return Optional.empty();
+    }
+    private Optional<Selected<K>> apply(Rule<K> rule, K owner, K source, Selected<K> selected) {
+        Bounds bounds = Objects.requireNonNull(rule.restrict(source, selected), "Null effect restriction from " + owner);
+        if (bounds.suppress() || bounds.maxDuration() == 0) return Optional.empty();
+        return Optional.of(new Selected<>(selected.id(), Math.min(selected.duration(), bounds.maxDuration()),
+                Math.min(selected.amplifier(), bounds.maxAmplifier())));
     }
 }

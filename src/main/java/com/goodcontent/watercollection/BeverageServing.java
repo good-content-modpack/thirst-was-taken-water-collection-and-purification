@@ -64,14 +64,7 @@ record BeverageServing(String source, int food, float saturation, CompoundTag nu
         CompoundTag nutrition = new CompoundTag();
         MinecraftForge.EVENT_BUS.post(new BeverageEvents.Profile(player, cup, nutrition, facts));
         if (nutrition.isEmpty()) return null;
-        if (!"canonical_five".equals(nutrition.getString("vector_type"))
-                || !nutrition.contains("vector_type", Tag.TAG_STRING)
-                || !nutrition.contains("diet", Tag.TAG_COMPOUND)
-                || !nutrition.contains("item", Tag.TAG_STRING)
-                || !nutrition.contains("edible", Tag.TAG_BYTE)
-                || !nutrition.contains("sugar", Tag.TAG_DOUBLE)
-                || !nutrition.contains("alcohol", Tag.TAG_DOUBLE))
-            throw new IllegalStateException("Incomplete claimed native cup nutrition");
+        if (!validNativeNutrition(nutrition)) throw new IllegalStateException("Incomplete claimed native cup nutrition");
         var serving = new BeverageServing(WaterSources.id(cup), 0, 0, nutrition, List.of(), "none");
         var frozen = read(serving.save());
         if (frozen == null) throw new IllegalStateException("Malformed claimed native cup nutrition");
@@ -133,6 +126,23 @@ record BeverageServing(String source, int food, float saturation, CompoundTag nu
                 new ServingEffects.Selected(new ResourceLocation(effect.id()), effect.duration(), effect.amplifier()))
             .ifPresent(selected -> restricted.add(new DrinkCatalogue.Effect(selected.id().toString(), selected.duration(), selected.amplifier(), 1)));
         return new BeverageServing(source, food, saturation, nutrition, restricted, action);
+    }
+
+    private static final java.util.Set<String> NATIVE_GROUPS = java.util.Set.of("proteins", "grains", "fruits",
+            "vegetables", "dairy", BeverageSpiceDose.MANTISSA, BeverageSpiceDose.EXPONENT);
+
+    static boolean validNativeNutrition(CompoundTag nutrition) {
+        if (!"canonical_five".equals(nutrition.getString("vector_type"))
+                || !nutrition.contains("diet", Tag.TAG_COMPOUND)
+                || !nutrition.contains("item", Tag.TAG_STRING)
+                || !nutrition.contains("edible", Tag.TAG_BYTE)
+                || (nutrition.getByte("edible") != 0 && nutrition.getByte("edible") != 1)
+                || !nutrition.contains("sugar", Tag.TAG_DOUBLE)
+                || !nutrition.contains("alcohol", Tag.TAG_DOUBLE)) return false;
+        CompoundTag diet = nutrition.getCompound("diet");
+        return diet.contains(BeverageSpiceDose.MANTISSA, Tag.TAG_DOUBLE)
+                && diet.contains(BeverageSpiceDose.EXPONENT, Tag.TAG_DOUBLE)
+                && NATIVE_GROUPS.containsAll(diet.getAllKeys()) && validNutrition(nutrition);
     }
 
     private static boolean validNutrition(CompoundTag nutrition) {
@@ -203,8 +213,8 @@ record BeverageServing(String source, int food, float saturation, CompoundTag nu
             // Strong cocoa's native second draw uses the original candidate list: it can pick
             // an already removed effect. Preserve its up-to-two behavior rather than buffing it.
             var active = player.getEffect(selected.getEffect());
-            if (active != null && !MinecraftForge.EVENT_BUS.post(new net.minecraftforge.event.entity.living.MobEffectEvent.Remove(player, active)))
-                player.removeEffect(active.getEffect());
+            // Forge's native removal already dispatches and honors cancellation.
+            if (active != null) player.removeEffect(active.getEffect());
         }
     }
 }

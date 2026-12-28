@@ -14,6 +14,6 @@ public abstract class FoodFinishDispatchMixin {
     @WrapMethod(method = "onItemUseFinish", remap = false)
     private static ItemStack water$dispatch(LivingEntity entity, ItemStack original, int duration, ItemStack result,
                                            Operation<ItemStack> nativeFinish) {
-        return NativeCupIntake.dispatchFinish(entity, original, () -> nativeFinish.call(entity, original, duration, result));
+        return NativeCupIntake.dispatchFinish(entity, original, result, () -> nativeFinish.call(entity, original, duration, result));
     }
 }

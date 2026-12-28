@@ -1,6 +1,9 @@
 import java.nio.file.Files
 import java.util.UUID
-import java.security.MessageDigest
+import groovy.json.JsonSlurper
+import java.nio.file.StandardCopyOption
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 plugins {
     idea
@@ -31,7 +34,16 @@ val authoredRespiteOverrides = listOf(
     "recipes/emptying/water_cup.json", "loot_tables/blocks/kettle.json",
     "advancements/main/stunt_tea_bush.json"
 ).associateWith { file("../../good-content-modpack/kubejs/data/farmersrespite/$it") }
+val validateNativeOverrides by tasks.registering {
+    inputs.files(authoredRespiteOverrides.values)
+    doLast {
+        authoredRespiteOverrides.forEach { (relative, authored) ->
+            check(authored.isFile && authored.canRead()) { "Missing authored native fixture override $relative: $authored" }
+        }
+    }
+}
 tasks.named<ProcessResources>(nativeFixture.processResourcesTaskName) {
+    dependsOn(validateNativeOverrides)
     authoredRespiteOverrides.forEach { (relative, authored) ->
         from(authored) { into("data/farmersrespite/${relative.substringBeforeLast('/')}") }
     }
@@ -72,20 +84,20 @@ minecraft {
 // Only the exact reviewed KC 1.7.0 archive can supply native drink bytecode.
 val kcPath = providers.gradleProperty("kaleidoscopeJar").orNull
     ?: throw GradleException("Bind pinned KC 1.7.0 via -PkaleidoscopeJar=/absolute/path")
-val kcBytes = file(kcPath).takeIf { it.isFile }?.readBytes()
-    ?: throw GradleException("Missing pinned KC input: $kcPath")
-val kcHash = MessageDigest.getInstance("SHA-256").digest(kcBytes)
-    .joinToString("") { "%02x".format(it) }
-check(kcHash == "18748b04e951ba42b6850716c16e315d4cc8b33a6f7b76e3d9f1c27b74fdd8c9") {
-    "Different KC archive is not the reviewed native drink provider: $kcHash"
-}
-val kcDirectory = file(".gradle/kc-provider/$kcHash").apply { mkdirs() }
-val kcSnapshot = kcDirectory.resolve("kaleidoscope-cookery-$kcHash.jar")
-if (!kcSnapshot.isFile) Files.write(kcSnapshot.toPath(), kcBytes)
-else check(kcSnapshot.readBytes().contentEquals(kcBytes)) { "Corrupted pinned KC snapshot" }
+val kcHash = "18748b04e951ba42b6850716c16e315d4cc8b33a6f7b76e3d9f1c27b74fdd8c9"
+val kcCache = file(".gradle/kc-provider")
+val kcDirectory = kcCache.resolve(kcHash)
+val admittedKc = providers.exec {
+    commandLine("python3", "-B", file("gradle/immutable-provider.py"), file(kcPath), kcCache,
+        "kaleidoscope-cookery", "--sha256", kcHash)
+}.standardOutput.asText.get().trim()
+check(admittedKc == kcHash) { "Pinned KC snapshot did not return the reviewed identity" }
 
 repositories {
-    flatDir { dirs(kcDirectory); content { includeGroup("goodcontent.kc.local") } }
+    exclusiveContent {
+        forRepository { flatDir { dirs(kcDirectory) } }
+        filter { includeVersion("goodcontent.kc.local", "kaleidoscope-cookery", kcHash) }
+    }
     maven("https://maven.minecraftforge.net")
     maven("https://maven.createmod.net")
     maven("https://maven.ithundxr.dev/mirror")
@@ -164,32 +176,81 @@ dependencies {
     testImplementation("com.google.code.gson:gson:2.10.1")
 }
 
+val compiledWaterRefmap = layout.buildDirectory.file("tmp/compileJava/compileJava-refmap.json")
 tasks.named<Jar>("jar") {
+    destinationDirectory.set(layout.buildDirectory.dir("intermediate-jars"))
     dependsOn(tasks.named("compileJava"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    from(layout.buildDirectory.file("tmp/compileJava/compileJava-refmap.json")) {
-        rename { "water_collection.refmap.json" }
-    }
+    from(compiledWaterRefmap) { rename { "water_collection.refmap.json" } }
     finalizedBy("reobfJar")
 }
 
 tasks.named<JavaCompile>("compileJava") {
-    val refmap = layout.buildDirectory.file("tmp/compileJava/compileJava-refmap.json")
-    outputs.file(refmap)
+    outputs.files(compiledWaterRefmap, layout.buildDirectory.file("tmp/compileJava/compileJava-mappings.tsrg"))
     // A missing processor output requires recompiling the mixins, not an empty incremental pass.
     options.isIncremental = false
-    doLast { check(refmap.get().asFile.isFile) { "Production Mixin refmap was not generated" } }
+    doLast { check(compiledWaterRefmap.get().asFile.isFile) { "Production Mixin refmap was not generated" } }
 }
 
-val stageRuntimeJar by tasks.registering(Copy::class) {
+tasks.named<Jar>("jarJar") {
+    destinationDirectory.set(layout.buildDirectory.dir("intermediate-jars"))
+    archiveClassifier.set("bundled-dev")
+    dependsOn(tasks.named("compileJava"))
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(compiledWaterRefmap) { rename { "water_collection.refmap.json" } }
+    finalizedBy("reobfJarJar")
+}
+val runtimeArchive = layout.buildDirectory.file("reobfJarJar/output.jar")
+val verifyBundledWaterRuntime by tasks.registering {
+    group = "verification"
+    dependsOn(tasks.named("reobfJarJar"))
+    inputs.files(runtimeArchive, compiledWaterRefmap)
+    doLast {
+        ZipFile(runtimeArchive.get().asFile).use { zip ->
+            val refmap = zip.getEntry("water_collection.refmap.json") ?: error("Missing runtime Water refmap")
+            check(zip.entries().asSequence().count { it.name == refmap.name } == 1)
+            val archivedRefmap = zip.getInputStream(refmap).use { it.readBytes() }
+            check(archivedRefmap.contentEquals(compiledWaterRefmap.get().asFile.readBytes())) {
+                "Runtime Water refmap differs from the compile processor output"
+            }
+            val mapping = JsonSlurper().parse(archivedRefmap) as Map<*, *>
+            check((mapping["mappings"] as? Map<*, *>)?.isNotEmpty() == true) { "Empty or invalid runtime Water refmap" }
+            val metadata = zip.getEntry("META-INF/jarjar/metadata.json") ?: error("Missing JarJar metadata")
+            val bundled = zip.getInputStream(metadata).reader().use { JsonSlurper().parse(it) } as Map<*, *>
+            val entries = bundled["jars"] as? List<*> ?: error("Missing nested providers")
+            val extra = entries.filterIsInstance<Map<*, *>>().singleOrNull {
+                val id = it["identifier"] as? Map<*, *>
+                id?.get("group") == "io.github.llamalad7" && id["artifact"] == "mixinextras-forge"
+            } ?: error("Expected exactly one MixinExtras Forge in the Water runtime archive")
+            val path = extra["path"] as? String ?: error("Missing MixinExtras archive path")
+            check(path.startsWith("META-INF/jarjar/") && zip.entries().asSequence().count { it.name == path } == 1)
+            val nested = zip.getEntry(path)
+            ZipInputStream(zip.getInputStream(nested)).use { contained ->
+                val names = generateSequence { contained.nextEntry }.map { it.name }.toSet()
+                check("com/llamalad7/mixinextras/platform/forge/MixinExtrasConfigPlugin.class" in names &&
+                    names.any { it.startsWith("META-INF/jars/MixinExtras-") && it.endsWith(".jar") }) {
+                    "Water runtime contains no functional nested MixinExtras Forge provider"
+                }
+            }
+        }
+    }
+}
+val stageRuntimeJar by tasks.registering {
     group = "build"
-    description = "Stages the reobfuscated runtime jar into build/libs using the canonical release filename."
-    dependsOn(tasks.named("reobfJar"))
-    mustRunAfter(tasks.named("jarJar"))
-    mustRunAfter(tasks.named("reobfJarJar"))
-    from(layout.buildDirectory.file("reobfJar/output.jar"))
-    into(layout.buildDirectory.dir("libs"))
-    rename { "${base.archivesName.get()}-$version.jar" }
+    description = "Stages the verified reobfuscated bundle under the canonical release filename."
+    dependsOn(verifyBundledWaterRuntime)
+    inputs.file(runtimeArchive)
+    val destination = layout.buildDirectory.file("libs/${base.archivesName.get()}-$version.jar")
+    outputs.file(destination)
+    doLast {
+        val target = destination.get().asFile.toPath()
+        Files.createDirectories(target.parent)
+        val temporary = Files.createTempFile(target.parent, ".water-runtime-", ".part")
+        try {
+            Files.copy(runtimeArchive.get().asFile.toPath(), temporary, StandardCopyOption.REPLACE_EXISTING)
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { Files.deleteIfExists(temporary) }
+    }
 }
 
 tasks.named("assemble") {
@@ -202,8 +263,22 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    val main = sourceSets.main.get()
+    inputs.files(main.allSource.sourceDirectories, main.output.classesDirs)
+    doFirst {
+        systemProperty("water.main.classes", main.output.classesDirs.asPath)
+        systemProperty("water.main.sources", main.allJava.sourceDirectories.asPath)
+    }
     finalizedBy(tasks.jacocoTestReport)
 }
+
+val verifyServingEffectsWithoutProvider by tasks.registering(JavaExec::class) {
+    group = "verification"
+    classpath = sourceSets.test.get().runtimeClasspath
+    dependsOn(tasks.testClasses)
+    mainClass.set("com.goodcontent.watercollection.api.ServingEffectsAbsentControls")
+}
+tasks.named("check") { dependsOn(verifyServingEffectsWithoutProvider) }
 
 tasks.register("headlessGameTest") {
     group = "verification"
@@ -239,6 +314,7 @@ tasks.register("verifyFull") {
 }
 
 val prepareNativeAttempt = tasks.register("prepareNativeAttempt") {
+    notCompatibleWithConfigurationCache("Each native attempt needs a fresh configuration-scoped directory")
     doLast {
         check(!Files.isSymbolicLink(nativeRunDirectory.parentFile.toPath()) &&
             !Files.isSymbolicLink(nativeRunDirectory.parentFile.parentFile.toPath())) { "Native attempt ancestry must not be a symlink" }
@@ -287,8 +363,12 @@ mixin {
     config("water_collection.mixins.json")
 }
 
-// The production JAR has no nativeFixtureRuntimeOnly inputs. Requiring the fixture
-// here creates a bootstrap cycle: Compat needs Heat, which needs this JAR.
-if (gradle.startParameter.taskNames != listOf("stageRuntimeJar")) {
-    apply(from = "gradle/native-compat-providers.gradle")
-}
+// The applied script does not have the build plugin types on its compile classpath.
+extra["nativeFixtureRemapTaskType"] = net.minecraftforge.gradle.userdev.tasks.RenameJarSrg2Mcp::class.java
+extra["nativeFixtureNamedMappings"] = layout.file(providers.provider {
+    val coordinate = net.minecraftforge.gradle.mcp.MCPRepo.getMappingDep(minecraft.mappingChannel.get(), minecraft.mappingVersion.get())
+    net.minecraftforge.gradle.common.util.MavenArtifactDownloader.generate(project, coordinate, false)
+        ?: error("Missing fixture mappings: $coordinate")
+})
+// Fixture-only classpath is resolved lazily, so ordinary compile/test and standalone staging don't need Compat/HUD.
+apply(from = "gradle/native-compat-providers.gradle")

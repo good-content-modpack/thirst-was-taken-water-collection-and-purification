@@ -13,6 +13,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static com.goodcontent.watercollection.CatalogueFields.integer;
+
 /** Authored finite servings. Discovery never admits arbitrary edible or fluid-capable items. */
 final class DrinkCatalogue {
     static final List<String> ACTIONS = List.of("none", "milk", "poison", "heal2", "heal4", "cure_one",
@@ -50,17 +52,22 @@ final class DrinkCatalogue {
     private static Map<String, Drink> load() {
         try (var input = DrinkCatalogue.class.getResourceAsStream("/drinks.json")) {
             if (input == null) throw new IllegalStateException("Missing authored drinks.json");
-            JsonObject root = JsonParser.parseReader(new InputStreamReader(input, StandardCharsets.UTF_8)).getAsJsonObject();
-            if (root.get("version").getAsInt() != 1) throw new IllegalArgumentException("Unsupported drinks catalogue version");
+            return parse(JsonParser.parseReader(new InputStreamReader(input, StandardCharsets.UTF_8)).getAsJsonObject());
+        } catch (Exception error) {
+            throw new IllegalStateException("Invalid authored beverage catalogue", error);
+        }
+    }
+
+    static Map<String, Drink> parse(JsonObject root) {
+            if (integer(root, "version") != 1) throw new IllegalArgumentException("Unsupported drinks catalogue version");
             Map<String, Drink> drinks = new LinkedHashMap<>();
             for (var value : root.getAsJsonArray("drinks")) {
                 JsonObject row = value.getAsJsonObject();
-                String id = row.get("id").getAsString(), remainder = row.get("remainder").getAsString();
-                new ResourceLocation(id);
-                if (!remainder.isEmpty()) new ResourceLocation(remainder);
-                int hydration = row.get("hydration").getAsInt(), quenching = row.get("quenching").getAsInt();
+                String id = CatalogueFields.id(row.get("id").getAsString()), remainder = row.get("remainder").getAsString();
+                if (!remainder.isEmpty()) CatalogueFields.id(remainder);
+                int hydration = integer(row, "hydration"), quenching = integer(row, "quenching");
                 DrinkHydration basis = DrinkHydration.valueOf(row.get("hydration_class").getAsString());
-                int volume = row.get("serving_mb").getAsInt();
+                int volume = integer(row, "serving_mb");
                 if (hydration != basis.hydration(volume) || quenching != basis.quenching(volume))
                     throw new IllegalArgumentException("Hydration basis/volume mismatch: " + id);
                 if (hydration < 1 || hydration > 64 || quenching < 0 || quenching > 128)
@@ -70,11 +77,10 @@ final class DrinkCatalogue {
                 List<Effect> effects = new ArrayList<>();
                 for (var raw : row.getAsJsonArray("effects")) {
                     var e = raw.getAsJsonObject();
-                    String effect = e.get("id").getAsString();
-                    new ResourceLocation(effect);
-                    int duration = e.get("duration").getAsInt(), amplifier = e.get("amplifier").getAsInt();
+                    String effect = CatalogueFields.id(e.get("id").getAsString());
+                    int duration = integer(e, "duration"), amplifier = integer(e, "amplifier");
                     double chance = e.get("chance").getAsDouble();
-                    int group = e.has("group") ? e.get("group").getAsInt() : 0;
+                    int group = e.has("group") ? integer(e, "group") : 0;
                     if (Math.abs((long) group) > 16 || duration < 1 || duration > 1200000 || amplifier < 0 || amplifier > 31
                             || !Double.isFinite(chance) || chance < 0 || chance > 1)
                         throw new IllegalArgumentException("Invalid effect: " + id);
@@ -86,8 +92,5 @@ final class DrinkCatalogue {
                 if (drinks.putIfAbsent(id, drink) != null) throw new IllegalArgumentException("Duplicate drink: " + id);
             }
             return Map.copyOf(drinks);
-        } catch (Exception error) {
-            throw new IllegalStateException("Invalid authored beverage catalogue", error);
-        }
     }
 }

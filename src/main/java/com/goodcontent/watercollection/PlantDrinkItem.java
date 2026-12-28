@@ -1,7 +1,9 @@
 package com.goodcontent.watercollection;
 
 import dev.ghen.thirst.foundation.common.capability.ModCapabilities;
+import net.minecraft.advancements.CriteriaTriggers;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.LivingEntity;
@@ -34,9 +36,12 @@ public final class PlantDrinkItem extends Item {
     @Override public int getUseDuration(ItemStack stack) { return 32; }
     @Override public UseAnim getUseAnimation(ItemStack stack) { return UseAnim.DRINK; }
     @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
-        if (player instanceof ServerPlayer server && (!BeverageServing.allowed(server)
-                || server.getCapability(ModCapabilities.PLAYER_THIRST).map(t -> t.getThirst() >= 20).orElse(true)))
-            return InteractionResultHolder.fail(player.getItemInHand(hand));
+        var held = player.getItemInHand(hand);
+        var thirst = player.getCapability(ModCapabilities.PLAYER_THIRST).resolve();
+        if (player instanceof ServerPlayer server && (!BeverageServing.allowed(server) || thirst.isEmpty())) {
+            return InteractionResultHolder.fail(held);
+        }
+        if (thirst.isPresent() && thirst.get().getThirst() >= 20) return InteractionResultHolder.pass(held);
         return ItemUtils.startUsingInstantly(level, player, hand);
     }
     @Override public ItemStack finishUsingItem(ItemStack stack, Level level, LivingEntity entity) {
@@ -48,7 +53,10 @@ public final class PlantDrinkItem extends Item {
         if (serving == null) return stack;
         // Commit item payment before releasing any effect or event. No call to super: that would
         // couple native FoodData/Diet awards to these already explicit proportional entitlements.
+        var consumed = stack.copy();
         if (!player.getAbilities().instabuild) stack.shrink(1);
+        CriteriaTriggers.CONSUME_ITEM.trigger(player, consumed);
+        player.awardStat(Stats.ITEM_USED.get(this));
         serving.release(player, 0, 1);
         thirst.drink(player, drink.hydration(), drink.quenching());
         thirst.updateThirstData(player);

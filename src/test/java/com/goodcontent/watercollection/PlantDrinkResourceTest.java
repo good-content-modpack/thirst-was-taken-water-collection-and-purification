@@ -12,7 +12,8 @@ class PlantDrinkResourceTest {
     private static final String NS = "water_collection:";
     @Test void completeMatrixHasDistinctPlainAndSpecialistPreparations() throws Exception {
         var matrix = resource("/plant_drinks.json");
-        assertEquals(250, matrix.get("serving_mb").getAsInt());
+        assertEquals(250, CatalogueFields.integer(matrix, "serving_mb"));
+        assertFalse(PlantDrinks.Catalogue.parse(matrix).isEmpty());
         Map<String, JsonObject> profiles = new HashMap<>();
         for (var raw : resource("/drinks.json").getAsJsonArray("drinks")) {
             var row=raw.getAsJsonObject(); profiles.put(row.get("id").getAsString(),row);
@@ -87,6 +88,28 @@ class PlantDrinkResourceTest {
                 .getAsJsonArray("ingredients").get(0).getAsJsonObject().get("item").getAsString());
         assertEquals("minecraft:chorus_flower",resource("/data/water_collection/recipes/plant/voidstep_elixir_brew.json")
                 .getAsJsonArray("ingredients").get(0).getAsJsonObject().get("item").getAsString());
+    }
+    @Test void brewingCannotReferenceAnUnavailableBaseOrTruncateAmounts() throws Exception {
+        var matrix = resource("/plant_drinks.json");
+        var rows = new HashMap<String, JsonObject>();
+        matrix.getAsJsonArray("drinks").forEach(raw -> {
+            var row = raw.getAsJsonObject(); rows.put(row.get("name").getAsString(), row);
+        });
+        var brew = rows.values().stream().filter(row -> Set.of("primary", "secondary").contains(row.get("process").getAsString())
+                && !rows.get(row.get("base").getAsString()).getAsJsonArray("mods").isEmpty()).findFirst().orElseThrow();
+        var mods = brew.get("mods");
+        brew.add("mods", new com.google.gson.JsonArray());
+        assertThrows(IllegalArgumentException.class, () -> PlantDrinks.Catalogue.parse(matrix));
+        brew.add("mods", mods);
+        var base = brew.get("base");
+        brew.add("base", com.google.gson.JsonNull.INSTANCE);
+        assertThrows(IllegalArgumentException.class, () -> PlantDrinks.Catalogue.parse(matrix));
+        brew.add("base", base);
+        assertDoesNotThrow(() -> PlantDrinks.Catalogue.parse(matrix));
+        for (String amount : List.of("250.9", "4294967546", "\"250\"")) {
+            matrix.add("serving_mb", JsonParser.parseString(amount));
+            assertThrows(IllegalArgumentException.class, () -> PlantDrinks.Catalogue.parse(matrix));
+        }
     }
     @Test void everyNativePlantBottleHasReproducibleDetailedDonorArtAndBoundedNutrition() throws Exception {
         for (var raw : resource("/plant_drinks.json").getAsJsonArray("drinks")) {

@@ -4,6 +4,7 @@ import com.github.ysbbbbbb.kaleidoscopecookery.block.drink.*;
 import com.github.ysbbbbbb.kaleidoscopecookery.init.ModItems;
 import com.github.ysbbbbbb.kaleidoscopecookery.item.TeapotItem;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -48,34 +49,52 @@ public final class NativePlacedCups {
         final Player player; final InteractionHand hand; final NativeCupBlockEntity body;
         final Use parent;
         final NativeCupQueue queue; final Item additional;
-        final NativeCupQueue filled; final boolean teapot, refused;
-        final int beforeCount;
+        final NativeCupQueue filled; final boolean refused;
+        final CompoundTag expectedHand;
         boolean delivered;
         Use(ServerLevel level, BlockPos pos, BlockState before, Player player, InteractionHand hand, Use parent) {
             this.level = level; this.pos = pos.immutable(); this.before = before; this.player = player; this.hand = hand; this.parent = parent;
             body = known(before) ? owner(level, pos) : null;
             queue = body == null ? NativeCupQueue.unknown(0) : body.snapshot(before);
             ItemStack raw = player.getItemInHand(hand);
-            teapot = raw.is(ModItems.TEAPOT.get());
+            boolean teapot = raw.is(ModItems.TEAPOT.get());
             if (teapot) try { NativeDrinkFacts.validateStack(raw); }
             catch (IllegalArgumentException invalid) {
                 // An unreadable teapot can contain a claimed original: do not debit it.
-                additional = null; beforeCount = 0; filled = null; refused = true;
+                additional = null; expectedHand = null; filled = null; refused = true;
                 return;
             }
             ItemStack source = teapot ? TeapotItem.getPourOut(raw) : raw;
             additional = NativeDrinkFacts.isCup(source) ? source.getItem() : null;
-            beforeCount = source.getCount();
             boolean mayFill = additional != null && queue.size() < 4
                     && (body == null || additional == before.getBlock().asItem());
-            filled = mayFill ? queue.preflightAppend(source).orElse(null) : null;
+            NativeCupQueue admitted = mayFill ? queue.preflightAppend(source).orElse(null) : null;
+            CompoundTag expected = null;
+            if (admitted != null && (teapot || source.getCount() > 1)) try {
+                NativeDrinkFacts.validateStack(raw);
+                ItemStack remaining = raw.copy();
+                if (teapot) TeapotItem.pourOut(remaining); else remaining.shrink(1);
+                expected = remaining.serializeNBT();
+            } catch (RuntimeException invalid) {
+                admitted = null; // Cannot prove a nonempty remainder; decline before native payment.
+            }
+            filled = admitted;
+            expectedHand = expected;
             refused = mayFill && filled == null;
         }
         boolean paidOne() {
             ItemStack after = player.getItemInHand(hand);
-            return teapot ? TeapotItem.getPourOut(after).getCount() == beforeCount - 1
-                    : after.getCount() == beforeCount - 1;
+            if (after.isEmpty()) return matchesPaidHand(expectedHand, null);
+            if (expectedHand == null) return false;
+            try {
+                NativeDrinkFacts.validateStack(after);
+                return matchesPaidHand(expectedHand, after.serializeNBT());
+            } catch (RuntimeException invalid) { return false; }
         }
+    }
+
+    static boolean matchesPaidHand(CompoundTag expected, CompoundTag actual) {
+        return Objects.equals(expected, actual);
     }
     private static final ThreadLocal<Use> ACTIVE = new ThreadLocal<>();
     static NativeCupQueue preview(NativeCupBlockEntity body, BlockState expected, NativeCupQueue stored) {
@@ -125,8 +144,15 @@ public final class NativePlacedCups {
             return;
         }
         if (now == before + 1 && !use.delivered) {
-            if (use.filled == null || use.additional != after.getBlock().asItem() || !use.paidOne())
-                throw new IllegalStateException("Native filled cup placed without one paid original");
+            if (use.filled == null || use.additional != after.getBlock().asItem())
+                throw new IllegalStateException("Native filled cup placed without an admitted original");
+            if (!use.paidOne()) {
+                // A count-only hand swap is not payment. Put the prior block/FIFO back, not a free UNKNOWN cup.
+                if (!use.level.setBlockAndUpdate(use.pos, use.before) || !use.level.getBlockState(use.pos).equals(use.before))
+                    throw new IllegalStateException("Native filled cup placement could not be rolled back after rejected payment");
+                if (before > 0) owner(use.level, use.pos).commit(use.before, use.queue);
+                return;
+            }
             owner(use.level, use.pos).commit(after, use.filled); return;
         }
         if (now == before - 1 && use.delivered) {

@@ -17,6 +17,9 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+
+import static com.goodcontent.watercollection.CatalogueFields.integer;
 
 /** Finite authored plant stock; never admits arbitrary food/fluid handlers. */
 public final class PlantDrinks {
@@ -28,8 +31,13 @@ public final class PlantDrinks {
     private static Map<String, JsonObject> load() {
         try (var in = PlantDrinks.class.getResourceAsStream("/plant_drinks.json")) {
             if (in == null) throw new IllegalStateException("Missing plant_drinks.json");
-            var root = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject();
-            if (root.get("version").getAsInt() != 1 || root.get("serving_mb").getAsInt() != 250)
+            return Catalogue.parse(JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject());
+        } catch (Exception e) { throw new IllegalStateException("Invalid plant catalogue", e); }
+    }
+
+    static final class Catalogue {
+        static Map<String, JsonObject> parse(JsonObject root) {
+            if (integer(root, "version") != 1 || integer(root, "serving_mb") != 250)
                 throw new IllegalArgumentException("Unsupported plant drink schema/serving");
             Map<String, JsonObject> rows = new LinkedHashMap<>();
             for (var raw : root.getAsJsonArray("drinks")) {
@@ -37,11 +45,10 @@ public final class PlantDrinks {
                 String name = row.get("name").getAsString();
                 if (!name.matches("[a-z][a-z0-9_]{0,63}") || rows.putIfAbsent(name, row) != null)
                     throw new IllegalArgumentException("Duplicate/invalid plant drink " + name);
-                new ResourceLocation(row.get("item").getAsString());
-                if (!row.get("ingredient").isJsonNull()) new ResourceLocation(row.get("ingredient").getAsString());
-                int count = row.get("count").getAsInt(), food = row.get("food").getAsInt();
-                if (row.get("count").getAsDouble() != count || row.get("food").getAsDouble() != food
-                        || count < 1 || count > 4 || food < 0 || food > 8
+                CatalogueFields.id(row.get("item").getAsString());
+                if (!row.get("ingredient").isJsonNull()) CatalogueFields.id(row.get("ingredient").getAsString());
+                int count = integer(row, "count"), food = integer(row, "food");
+                if (count < 1 || count > 4 || food < 0 || food > 8
                         || !row.get("colour").getAsString().matches("[0-9a-f]{6}"))
                     throw new IllegalArgumentException("Invalid plant quantity/colour " + name);
                 for (var nutrient : row.getAsJsonObject("nutrition").entrySet()) {
@@ -58,14 +65,31 @@ public final class PlantDrinks {
                     throw new IllegalArgumentException("Unknown plant process " + name);
             }
             if (rows.isEmpty() || rows.size() > 256) throw new IllegalArgumentException("Invalid plant catalogue size");
-            for (var row : rows.values()) if (!row.get("base").isJsonNull()) {
-                if (!rows.containsKey(row.get("base").getAsString()) || row.get("agent").isJsonNull())
-                    throw new IllegalArgumentException("Unresolved plant brewing reference");
+            for (var row : rows.values()) {
+                String name = row.get("name").getAsString();
+                String process = row.get("process").getAsString();
+                var baseField = row.get("base");
+                if (baseField == null || baseField.isJsonNull()) {
+                    if (process.equals("primary") || process.equals("secondary"))
+                        throw new IllegalArgumentException("Missing plant brewing base for " + name);
+                    continue;
+                }
+                var base = rows.get(baseField.getAsString());
+                if (base == null || row.get("agent").isJsonNull())
+                    throw new IllegalArgumentException("Unresolved plant brewing reference for " + name);
+                if (!requiredMods(row).containsAll(requiredMods(base)))
+                    throw new IllegalArgumentException("Plant brewing base can be unavailable for " + name);
                 String agent = row.get("agent").getAsString();
-                new ResourceLocation(agent.startsWith("#") ? agent.substring(1) : agent);
+                CatalogueFields.id(agent.startsWith("#") ? agent.substring(1) : agent);
             }
             return java.util.Collections.unmodifiableMap(rows);
-        } catch (Exception e) { throw new IllegalStateException("Invalid plant catalogue", e); }
+        }
+
+        private static Set<String> requiredMods(JsonObject row) {
+            var mods = new java.util.HashSet<String>();
+            row.getAsJsonArray("mods").forEach(mod -> mods.add(mod.getAsString()));
+            return mods;
+        }
     }
     public static double nutrient(String id, String group) {
         if (!id.startsWith(WaterSurvival.MOD_ID + ":")) return 0;
@@ -122,7 +146,7 @@ public final class PlantDrinks {
     }
     private static Item.Properties properties(JsonObject row) {
         var properties = new Item.Properties().stacksTo(16).craftRemainder(Items.GLASS_BOTTLE);
-        int food = row.get("food").getAsInt();
+        int food = integer(row, "food");
         if (food > 0) properties.food(new FoodProperties.Builder().nutrition(food).saturationMod(.15f).alwaysEat().build());
         return properties;
     }

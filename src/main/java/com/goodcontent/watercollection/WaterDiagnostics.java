@@ -13,7 +13,10 @@ public final class WaterDiagnostics {
     static final PlaytestLog LOG = new PlaytestLog(WaterSurvival.MOD_ID);
     private static final java.util.concurrent.atomic.AtomicLong OPERATIONS = new java.util.concurrent.atomic.AtomicLong();
     private WaterDiagnostics() {}
-    static long begin() { return LOG.enabled("transaction") ? OPERATIONS.incrementAndGet() : 0; }
+    static long begin() { return begin(LOG); }
+    static long begin(PlaytestLog log) {
+        return log.enabled("transaction") || log.traceEnabled("fraction") ? OPERATIONS.incrementAndGet() : 0;
+    }
     static PlaytestLog.Context context(ServerPlayer player) {
         return PlaytestLog.Context.server(player.serverLevel().dimension().location().toString(), player.serverLevel().getGameTime());
     }

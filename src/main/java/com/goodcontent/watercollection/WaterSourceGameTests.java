@@ -83,6 +83,11 @@ public final class WaterSourceGameTests {
         var left = debit.remaining().getCapability(ForgeCapabilities.FLUID_HANDLER_ITEM).resolve().orElseThrow();
         helper.assertTrue(left.getFluidInTank(0).getAmount() == 180 && WaterPurity.getPurity(left.getFluidInTank(0)) == 3,
                 "Unopened cans retain their exact water and purity");
+        var penultimate = WaterSources.debit(debit.remaining());
+        helper.assertTrue(penultimate != null && penultimate.remaining().getCount() == 1, "One unopened can remains");
+        var last = WaterSources.debit(penultimate.remaining());
+        helper.assertTrue(last != null && last.remaining().isEmpty() && WaterSources.isEmptyVessel(last.remainder()),
+                "The last paid can must leave the water slot and use the empty-vessel route");
         helper.assertTrue(!WaterSources.accepts(new ItemStack(Items.COD_BUCKET))
                         && !WaterSources.accepts(new ItemStack(Items.LAVA_BUCKET)),
                 "Creature and non-water buckets must not be consumed by the generic adapter");

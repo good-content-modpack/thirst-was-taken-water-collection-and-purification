@@ -81,6 +81,9 @@ public final class RainCollectorBlock extends Block {
 
         final ItemStack held = player.getItemInHand(hand);
         if (held.isEmpty()) {
+            if (hand == InteractionHand.MAIN_HAND && !WaterPurity.getFilledContainer(player.getOffhandItem(), false).isEmpty()) {
+                return InteractionResult.PASS;
+            }
             if (level.isClientSide) return InteractionResult.SUCCESS;
             if (!(player instanceof net.minecraft.server.level.ServerPlayer serverPlayer)) return InteractionResult.PASS;
             boolean drank = WaterDrinking.sip(serverPlayer, () -> {

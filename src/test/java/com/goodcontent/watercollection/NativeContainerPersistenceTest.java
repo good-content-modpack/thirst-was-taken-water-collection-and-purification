@@ -211,6 +211,16 @@ class NativeContainerPersistenceTest {
         assertFalse(NativeDrinkFacts.singleCupPlacementCounts(overrides, "total", "filled"));
     }
 
+    @Test void sameCountReplacementCannotEstablishExactCupPayment() {
+        var expected = stack(CUP, 10);
+        assertTrue(NativePlacedCups.matchesPaidHand(expected, expected.copy()));
+        assertFalse(NativePlacedCups.matchesPaidHand(expected, stack("minecraft:carrot", 10)));
+        assertFalse(NativePlacedCups.matchesPaidHand(expected, stack(CUP, 11)));
+        assertFalse(NativePlacedCups.matchesPaidHand(expected, null));
+        assertTrue(NativePlacedCups.matchesPaidHand(null, null)); // final direct cup transfers from an empty hand
+        assertFalse(NativePlacedCups.matchesPaidHand(null, stack(CUP, 10)));
+    }
+
     @Test void malformedCupClaimsNeverLookLikeUntaggedCups() {
         assertFalse(NativeDrinkFacts.inspect(CUP, null).invalid());
         CompoundTag tag = new CompoundTag();
@@ -238,6 +248,26 @@ class NativeContainerPersistenceTest {
         gains.putDouble(BeverageSpiceDose.MANTISSA, BeverageSpiceDose.mantissa(3));
         gains.putDouble(BeverageSpiceDose.EXPONENT, BeverageSpiceDose.exponent(3));
         assertNotNull(BeverageServing.read(payload));
+    }
+
+    @Test void claimedNativeNutritionRequiresExplicitDoseAndOnlyCanonicalGroups() {
+        var profile = new CompoundTag();
+        profile.putString("vector_type", "canonical_five");
+        profile.putString("item", CUP);
+        profile.putBoolean("edible", false);
+        profile.putDouble("sugar", 0);
+        profile.putDouble("alcohol", 0);
+        var diet = new CompoundTag();
+        profile.put("diet", diet);
+        assertFalse(BeverageServing.validNativeNutrition(profile));
+        diet.putDouble(BeverageSpiceDose.MANTISSA, 0);
+        assertFalse(BeverageServing.validNativeNutrition(profile));
+        diet.putDouble(BeverageSpiceDose.EXPONENT, 0);
+        assertTrue(BeverageServing.validNativeNutrition(profile));
+        diet.putDouble("grains", .1);
+        assertTrue(BeverageServing.validNativeNutrition(profile));
+        diet.putDouble("grain", .1);
+        assertFalse(BeverageServing.validNativeNutrition(profile));
     }
 
     private static CompoundTag stackAtDepthLimit(String id) {

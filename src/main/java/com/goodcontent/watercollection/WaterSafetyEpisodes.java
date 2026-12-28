@@ -16,11 +16,16 @@ public final class WaterSafetyEpisodes {
     private WaterSafetyEpisodes() {}
 
     public static void thirstLost(ServerPlayer player) {
-        String token = remembered(player);
-        if (!shouldStartEpisode(token)) return;
-        token = player.getUUID() + ":thirst:" + UUID.randomUUID();
-        remember(player.getPersistentData(), token);
-        MinecraftForge.EVENT_BUS.post(new WaterSafetyEvent(player, WaterSafetyEvent.Stage.THIRST_LOST, token));
+        String token = begin(player.getPersistentData(), player.getUUID());
+        if (token != null) MinecraftForge.EVENT_BUS.post(new WaterSafetyEvent(player, WaterSafetyEvent.Stage.THIRST_LOST, token));
+    }
+
+    static String begin(CompoundTag playerData, UUID player) {
+        String token = playerData.getCompound(Player.PERSISTED_NBT_TAG).getString(EPISODE_ROOT);
+        if (!shouldStartEpisode(token)) return null;
+        String fresh = player + ":thirst:" + UUID.randomUUID();
+        remember(playerData, fresh);
+        return fresh;
     }
 
     public static void purifiedDrunk(ServerPlayer player) {

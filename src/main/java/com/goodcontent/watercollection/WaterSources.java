@@ -147,7 +147,12 @@ public final class WaterSources {
         FluidStack drained = handler.drain(preview, IFluidHandler.FluidAction.EXECUTE);
         if (!preview.isFluidStackIdentical(drained)) return null;
         ItemStack updated = handler.getContainer(); // Native handlers can replace the item itself.
-        if (source.getCount() == 1) return new Debit(updated, ItemStack.EMPTY, portion(drained));
+        if (source.getCount() == 1) {
+            if (id(source).equals("tconstruct:copper_can") && isEmptyVessel(updated)) {
+                return new Debit(ItemStack.EMPTY, updated, portion(drained));
+            }
+            return new Debit(updated, ItemStack.EMPTY, portion(drained));
+        }
         ItemStack remaining = source.copy();
         remaining.shrink(1);
         return new Debit(remaining, updated, portion(drained));

@@ -54,6 +54,39 @@ public final class PlaytestLogContractTest {
         check(bounded.substring(bounded.indexOf("BC_PLAYTEST")).length() <= 2048, "record too long");
         check(bounded.contains("truncated=true"), "truncation not reported");
     }
+    @Test public void structuredSummaryAndTruncationRemainParseable() {
+        Capture sink = new Capture();
+        PlaytestLog log = new PlaytestLog("test_mod", sink, () -> 0L, new Properties());
+        log.event("a.b", "c", "server", "observed", "d", null);
+        log.event("a", "b.c", "server", "observed", "d", null);
+        String event = "e".repeat(87);
+        log.event("a", event, "server", "observed", "one", null);
+        log.event("a", event, "server", "observed", "two", null);
+        log.reset("server");
+        var summary = parse(sink.messages.get(4));
+        check(summary.get("keys").equals("4"), "ambiguous composites merged");
+        check(summary.get("count.0.category").equals("a.b") && summary.get("count.1.event").equals("b.c"), "structured IDs lost");
+        check(summary.get("count.2.reason").equals("one") && summary.get("count.3.reason").equals("two"), "long IDs collide");
+        log.event("a", "bound", "server", "observed", "test", () -> PlaytestLog.fields(
+            "kept", "quoted \\\" 🎣", "too_long", "quoted \\\" 🎣 ".repeat(1000)));
+        var bounded = parse(sink.messages.get(5));
+        check(bounded.containsKey("kept") && !bounded.containsKey("too_long") && "true".equals(bounded.get("truncated")), "broken quoted field boundary");
+        log.event("a", "escape", "server", "observed", "test", () -> PlaytestLog.fields("actual", "\n\t\r", "literal", "\\n\\t\\r"));
+        var escapes = parse(sink.messages.get(6));
+        check("\"\\n\\t\\r\"".equals(escapes.get("actual")), "escaped actual controls");
+        check("\"\\\\n\\\\t\\\\r\"".equals(escapes.get("literal")), "escaped literal controls");
+    }
+    private static java.util.Map<String, String> parse(String line) {
+        var fields = new java.util.LinkedHashMap<String, String>();
+        var matcher = java.util.regex.Pattern.compile(" +([\\w.:-]+)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s\"\\\\]+)").matcher(line);
+        int cursor = line.indexOf("BC_PLAYTEST") + "BC_PLAYTEST".length();
+        while (cursor < line.length()) {
+            check(matcher.region(cursor, line.length()).lookingAt(), "malformed field at " + cursor);
+            check(fields.putIfAbsent(matcher.group(1), matcher.group(2)) == null, "duplicate field");
+            cursor = matcher.end();
+        }
+        return fields;
+    }
     @Test public void traceRequiresValidMatchingFocusAndExpiresWithoutRearming() {
         Capture sink = new Capture(); sink.trace = true;
         AtomicLong now = new AtomicLong();
@@ -81,6 +114,34 @@ public final class PlaytestLogContractTest {
         props.remove("bc.playtest.trace.test_mod.subject");
         props.setProperty("bc.playtest.trace.test_mod.pos", "9999999999,0,0");
         check(!new PlaytestLog("test_mod", sink, now::get, props).traceEnabled("detail"), "overflowing block coordinate accepted");
+    }
+    @Test public void directNonmatchingTraceReportsExpiryWithoutArmingOrDisclosingFocus() {
+        Capture sink = new Capture(); sink.trace = true;
+        AtomicLong now = new AtomicLong();
+        String dimension = "minecraft:overworld";
+        var match = new PlaytestLog.Context("server", dimension, 4, "00000000-0000-0000-0000-000000000001", "1,2,3");
+        var mismatch = new PlaytestLog.Context("server", dimension, 5, "00000000-0000-0000-0000-000000000002", "4,5,6");
+        var properties = new Properties();
+        properties.setProperty("bc.playtest.trace.test_mod.dimension", dimension);
+        properties.setProperty("bc.playtest.trace.test_mod.subject", match.subject());
+        PlaytestLog log = new PlaytestLog("test_mod", sink, now::get, properties);
+        log.trace("detail", "wrong_subject", mismatch, "observed", "test", () -> { throw new AssertionError("wrong focus evaluated"); });
+        now.set(61_000_000_000L);
+        check(log.traceEnabled("detail") && sink.messages.isEmpty(), "wrong focus started trace lifetime");
+        log.trace("detail", "match", match, "observed", "test", null);
+        check(sink.messages.size() == 1 && sink.messages.get(0).startsWith("TRACE "), "first matching trace did not arm");
+
+        now.addAndGet(60_000_000_000L);
+        log.trace("detail", "wrong_subject_after_expiry", mismatch, "observed", "test", () -> { throw new AssertionError("expired focus evaluated"); });
+        var notices = sink.messages.stream().filter(line -> line.startsWith("INFO ")).toList();
+        check(notices.size() == 1, "direct mismatched call did not report expiry once");
+        var notice = parse(notices.get(0));
+        check("trace_expired".equals(notice.get("reason")) && "common".equals(notice.get("side")), "wrong trace notice");
+        for (String key : List.of("subject", "dimension", "pos", "tick")) check(!notice.containsKey(key), "trace notice leaked " + key);
+        int after = sink.messages.size();
+        check(!log.traceEnabled("detail"), "guard accepted expired trace");
+        log.trace("detail", "late_match", match, "observed", "test", () -> { throw new AssertionError("late focus evaluated"); });
+        check(sink.messages.size() == after, "expiry notice repeated or late trace emitted");
     }
     @Test public void sourceIdentityIsBoundedAndRejectsOtherModsOrMalformedMetadata() {
         PlaytestLog log = new PlaytestLog("test_mod", new Capture(), () -> 0L, new Properties());
@@ -110,6 +171,7 @@ public final class PlaytestLogContractTest {
         tests.disabledIsLazyAndStatusIsExplicit(); tests.globalBudgetSummariesAndTeardownDoNotRearmAllowance();
         tests.boundedCardinalityEscapingAndLength(); tests.traceRequiresValidMatchingFocusAndExpiresWithoutRearming();
         tests.concurrentProducersShareOneBudget(); tests.sourceIdentityIsBoundedAndRejectsOtherModsOrMalformedMetadata();
-        System.out.println("PlaytestLog contract: 6 cases passed");
+        tests.directNonmatchingTraceReportsExpiryWithoutArmingOrDisclosingFocus();
+        System.out.println("PlaytestLog contract: 7 cases passed");
     }
 }

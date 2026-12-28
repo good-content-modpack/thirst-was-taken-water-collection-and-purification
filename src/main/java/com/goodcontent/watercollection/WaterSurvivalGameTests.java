@@ -4,6 +4,7 @@ import com.goodcontent.watercollection.WaterSurvival;
 import com.mojang.authlib.GameProfile;
 import dev.ghen.thirst.content.purity.WaterPurity;
 import dev.ghen.thirst.foundation.common.capability.ModCapabilities;
+import java.util.ArrayDeque;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -20,7 +21,8 @@ import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CampfireBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.ticks.LevelChunkTicks;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.common.util.FakePlayerFactory;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
@@ -69,26 +71,20 @@ public final class WaterSurvivalGameTests {
         final int relativeY = level.getMaxBuildHeight() - 3 - helper.absolutePos(BlockPos.ZERO).getY();
         final BlockPos relativePos = new BlockPos(2, relativeY, 2);
         final BlockPos worldPos = helper.absolutePos(relativePos);
-        makeBiomeRainy(level, worldPos);
-        level.setWeatherParameters(0, 1200, true, false);
-        level.setRainLevel(1.0F);
-        final BlockState state = RainCollectorRegistry.RAIN_COLLECTOR.get().defaultBlockState();
-        helper.setBlock(relativePos, state);
-        helper.runAfterDelay(2, () -> {
-            if (!level.canSeeSky(worldPos.above()) || !level.isRainingAt(worldPos.above())) {
-                helper.fail("Exposed collector setup: sky=" + level.canSeeSky(worldPos.above())
-                        + ", raining=" + level.isRaining() + ", rainAt=" + level.isRainingAt(worldPos.above())
-                        + ", biome=" + level.getBiome(worldPos.above()).unwrapKey());
-                return;
-            }
-            RainCollectorRegistry.RAIN_COLLECTOR.get().tick(state, level, worldPos, RandomSource.create(1L));
+        final var collector = RainCollectorRegistry.RAIN_COLLECTOR.get();
+        try (var fixture = new CollectorRainFixture(level)) {
+            fixture.replace(worldPos, collector.defaultBlockState());
+            fixture.warmSample(worldPos.above());
+            helper.assertTrue(level.canSeeSky(worldPos.above()) && level.isRainingAt(worldPos.above()),
+                    "Exposed collector setup needs actual native rain and sky");
+            collector.tick(level.getBlockState(worldPos), level, worldPos, RandomSource.create(1L));
             helper.assertBlockProperty(relativePos, RainCollectorBlock.LEVEL, 1);
             for (int pulse = 0; pulse < 8; pulse++) {
-                RainCollectorRegistry.RAIN_COLLECTOR.get().tick(level.getBlockState(worldPos), level, worldPos, RandomSource.create(pulse));
+                collector.tick(level.getBlockState(worldPos), level, worldPos, RandomSource.create(pulse));
             }
             helper.assertBlockProperty(relativePos, RainCollectorBlock.LEVEL, 4);
-            helper.succeed();
-        });
+        }
+        helper.succeed();
     }
 
     @GameTest(templateNamespace = WaterSurvival.MOD_ID, template = "empty", timeoutTicks = 100)
@@ -173,15 +169,19 @@ public final class WaterSurvivalGameTests {
     @GameTest(templateNamespace = WaterSurvival.MOD_ID, template = "empty", timeoutTicks = 200)
     public static void coveredCollectorDoesNotFill(final GameTestHelper helper) {
         final ServerLevel level = helper.getLevel();
-        final BlockPos relativePos = new BlockPos(2, 200, 2);
+        final int relativeY = level.getMaxBuildHeight() - 3 - helper.absolutePos(BlockPos.ZERO).getY();
+        final BlockPos relativePos = new BlockPos(2, relativeY, 2);
         final BlockPos worldPos = helper.absolutePos(relativePos);
-        level.setWeatherParameters(0, 1200, true, false);
-        level.setRainLevel(1.0F);
-        final BlockState state = RainCollectorRegistry.RAIN_COLLECTOR.get().defaultBlockState();
-        helper.setBlock(relativePos, state);
-        helper.setBlock(relativePos.above(2), Blocks.STONE);
-        RainCollectorRegistry.RAIN_COLLECTOR.get().tick(state, level, worldPos, RandomSource.create(2L));
-        helper.assertBlockProperty(relativePos, RainCollectorBlock.LEVEL, 0);
+        final var collector = RainCollectorRegistry.RAIN_COLLECTOR.get();
+        try (var fixture = new CollectorRainFixture(level)) {
+            fixture.replace(worldPos, collector.defaultBlockState());
+            fixture.warmSample(worldPos.above());
+            helper.assertTrue(level.isRainingAt(worldPos.above()), "Covered fixture must first admit actual rain");
+            fixture.replace(worldPos.above(2), Blocks.STONE.defaultBlockState());
+            helper.assertTrue(!level.canSeeSky(worldPos.above()), "Cover must block the collector's sky");
+            collector.tick(level.getBlockState(worldPos), level, worldPos, RandomSource.create(2L));
+            helper.assertBlockProperty(relativePos, RainCollectorBlock.LEVEL, 0);
+        }
         helper.succeed();
     }
 
@@ -645,17 +645,63 @@ public final class WaterSurvivalGameTests {
         return FakePlayerFactory.get(helper.getLevel(), new GameProfile(UUID.randomUUID(), "bcf-" + name));
     }
 
-    private static void makeBiomeRainy(final ServerLevel level, final BlockPos pos) {
-        final var plains = level.registryAccess().registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.PLAINS);
-        // Native BiomeManager zoom samples neighboring quart cells. A single changed section
-        // can still resolve a neighboring snowy/dry biome depending on the fresh world's seed.
-        // Author the whole small sampling neighborhood; retain the real rain/sky assertion.
-        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
-            final LevelChunk chunk = level.getChunkAt(pos.offset(dx * 16, 0, dz * 16));
-            for (var section : chunk.getSections()) section.fillBiomesFromNoise(
-                    (quartX, quartY, quartZ, sampler) -> plains,
-                    level.getChunkSource().randomState().sampler(), 0, 0, 0);
-            chunk.setUnsaved(true);
+    /** Synchronous so temporary rain and biome edits cannot cross a world tick or another test. */
+    private static final class CollectorRainFixture implements AutoCloseable {
+        private final ServerLevel level;
+        private final ArrayDeque<Runnable> undo = new ArrayDeque<>();
+
+        CollectorRainFixture(ServerLevel level) {
+            this.level = level;
+            float originalRain = level.getRainLevel(1.0F);
+            undo.push(() -> level.setRainLevel(originalRain));
+            level.setRainLevel(1.0F); // No weather timers, difficulty, or saved weather flags change.
+        }
+
+        void replace(BlockPos pos, BlockState state) {
+            var original = level.getBlockState(pos);
+            if (!original.isAir() || !(level.getChunkAt(pos).getBlockTicks() instanceof LevelChunkTicks<?> ticks)
+                    || ticks.getAll().anyMatch(tick -> tick.pos().equals(pos))) {
+                throw new IllegalStateException("Collector fixture requires unused air: " + pos);
+            }
+            undo.push(() -> {
+                level.getBlockTicks().clearArea(new BoundingBox(pos.getX(), pos.getY(), pos.getZ(), pos.getX(), pos.getY(), pos.getZ()));
+                level.setBlockAndUpdate(pos, original);
+            });
+            if (!level.setBlockAndUpdate(pos, state)) throw new IllegalStateException("Cannot place collector fixture at " + pos);
+        }
+
+        void warmSample(BlockPos sample) {
+            final var plains = level.registryAccess().registryOrThrow(Registries.BIOME).getHolderOrThrow(Biomes.PLAINS);
+            final var climate = level.getChunkSource().randomState().sampler();
+            // BiomeManager selects one of these eight quart cells, crossing section and chunk boundaries.
+            int x = (sample.getX() - 2) >> 2, y = (sample.getY() - 2) >> 2, z = (sample.getZ() - 2) >> 2;
+            int minY = Math.max(y, level.getMinBuildHeight() >> 2);
+            int maxY = Math.min(y + 1, (level.getMaxBuildHeight() - 1) >> 2);
+            for (int sx = x >> 2; sx <= ((x + 1) >> 2); sx++) {
+                for (int sz = z >> 2; sz <= ((z + 1) >> 2); sz++) {
+                    var chunk = level.getChunk(sx, sz);
+                    for (int sy = minY >> 2; sy <= (maxY >> 2); sy++) {
+                        var section = chunk.getSection(chunk.getSectionIndexFromSectionY(sy));
+                        var prior = section.getBiomes();
+                        undo.push(() -> section.fillBiomesFromNoise((a, b, c, unused) -> prior.get(a, b, c), climate, 0, 0, 0));
+                        section.fillBiomesFromNoise((a, b, c, unused) -> a >= x && a <= x + 1
+                                && b >= minY && b <= maxY && c >= z && c <= z + 1 ? plains : prior.get(a & 3, b & 3, c & 3),
+                                climate, sx << 2, sy << 2, sz << 2);
+                    }
+                }
+            }
+        }
+
+        @Override public void close() {
+            RuntimeException first = null;
+            while (!undo.isEmpty()) {
+                try { undo.pop().run(); }
+                catch (RuntimeException failure) {
+                    if (first == null) first = failure;
+                    else first.addSuppressed(failure);
+                }
+            }
+            if (first != null) throw first;
         }
     }
 

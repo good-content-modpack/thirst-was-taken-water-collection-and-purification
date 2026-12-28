@@ -76,6 +76,8 @@ public final class BlockWaterDrinking {
                     remaining = ForgeRegistries.BLOCKS.getValue(emptyId).defaultBlockState();
                 }
                 if (!level.setBlock(pos, remaining, Block.UPDATE_ALL)) return null;
+                level.gameEvent(net.minecraft.world.level.gameevent.GameEvent.BLOCK_CHANGE, pos,
+                        net.minecraft.world.level.gameevent.GameEvent.Context.of(remaining));
                 return new PlayerWaterReserve.Reserve(4, 5, 0, purity);
             }
             var blockEntity = level.getBlockEntity(pos);

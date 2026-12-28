@@ -225,16 +225,21 @@ for r in rows:
 emit(RES/'assets/water_collection/lang/en_us.json',lang)
 # Donor bytes are authored under assets-source, with MIT notice and pinned original hash.
 donor=ROOT/'assets-source/apple_cider.png'
-if donor.exists():
+melon=ROOT/'assets-source/melon_juice.png'
+for source, expected in ((donor, 'b5de2d077829026f5df10ee11341c7d4e0088658eb3daca297bb8b81c3acc6b7'),
+                         (melon, 'ca1329709233c6c671893f4d638e045556f05e10d3e053477a67b951dbf9bdcb')):
+    if not source.is_file():
+        raise SystemExit(f'Missing required plant-drink donor: {source}')
+    if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
+        raise SystemExit(f'Plant-drink donor digest mismatch: {source}')
+
+def add_donor_outputs():
     out[RES/'META-INF/plant-drinks-donor.txt']=(
         'Plant-drink glass textures retinted from Farmer\'s Delight apple_cider.png and melon_juice.png by vectorwing.\n'
         'Source: https://github.com/vectorwing/FarmersDelight/tree/1.20\n'
         'Apple cider SHA-256: b5de2d077829026f5df10ee11341c7d4e0088658eb3daca297bb8b81c3acc6b7\n'
         'Melon juice SHA-256: ca1329709233c6c671893f4d638e045556f05e10d3e053477a67b951dbf9bdcb\n\n'
         +(ROOT/'assets-source/LICENSE-FarmersDelight.txt').read_text()).encode()
-    assert hashlib.sha256(donor.read_bytes()).hexdigest()=='b5de2d077829026f5df10ee11341c7d4e0088658eb3daca297bb8b81c3acc6b7'
-    melon=ROOT/'assets-source/melon_juice.png'
-    assert hashlib.sha256(melon.read_bytes()).hexdigest()=='ca1329709233c6c671893f4d638e045556f05e10d3e053477a67b951dbf9bdcb'
     for r in rows:
         if not r['item'].startswith(NS): continue
         image=Image.open(melon if r['process'] in ['juice','milk'] else donor).convert('RGBA')
@@ -250,6 +255,7 @@ if donor.exists():
             pixels.append((red,green,blue,alpha))
         retint=image.copy(); retint.putdata(pixels); buf=io.BytesIO();retint.save(buf,format='PNG')
         out[RES/'assets/water_collection/textures/item'/f'{r["name"]}.png']=buf.getvalue()
+add_donor_outputs()
 parser=argparse.ArgumentParser();parser.add_argument('--check',action='store_true');args=parser.parse_args()
 wrong=[]
 for path,data in out.items():

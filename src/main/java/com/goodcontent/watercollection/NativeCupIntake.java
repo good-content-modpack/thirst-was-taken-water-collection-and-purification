@@ -13,13 +13,21 @@ public final class NativeCupIntake {
     private record Pending(ServerPlayer player, ItemStack original, long gameTime, FoodFinishScope.CupOutcome outcome) {}
     private static final ThreadLocal<Pending> PENDING = new ThreadLocal<>();
 
-    public static ItemStack dispatchFinish(LivingEntity actor, ItemStack finished, Supplier<ItemStack> nativeFinishEvent) {
+    static void discardPendingFinish() { PENDING.remove(); }
+
+    public static ItemStack dispatchFinish(LivingEntity actor, ItemStack finished, ItemStack result,
+                                           Supplier<ItemStack> nativeFinishEvent) {
         Pending pending = PENDING.get();
         PENDING.remove();
         var outcome = pending != null && pending.player() == actor && pending.gameTime() == actor.level().getGameTime()
                 && ItemStack.isSameItemSameTags(pending.original(), finished)
                 ? pending.outcome() : FoodFinishScope.CupOutcome.NATIVE;
-        return FoodFinishScope.dispatch(actor, finished, outcome, nativeFinishEvent);
+        ItemStack used = actor.getUseItem();
+        boolean paid = actor instanceof ServerPlayer player && !player.isCreative() && !player.isSpectator()
+                && actor.isUsingItem() && actor.getItemInHand(actor.getUsedItemHand()) == used
+                && FoodFinishScope.observedDebit(finished.getCount(), used.getCount(), result.getCount(),
+                        !result.isEmpty() && ItemStack.isSameItem(finished, result));
+        return FoodFinishScope.dispatch(actor, finished, outcome, paid, nativeFinishEvent);
     }
 
     public static boolean suppressNativeHydration(LivingEntity actor, ItemStack finished) {
@@ -39,7 +47,7 @@ public final class NativeCupIntake {
         if (inspection.invalid()) return stack;
         var receipt = inspection.receipt();
         if (receipt.isEmpty() || !(actor instanceof ServerPlayer player)
-                || player instanceof FakePlayer || player.connection == null
+                || player instanceof FakePlayer || player.connection == null || !player.server.isSameThread()
                 || player.server.getPlayerList().getPlayer(player.getUUID()) != player
                 || player.isCreative() || player.isSpectator()) return nativeFinish.get();
         var facts = receipt.get();

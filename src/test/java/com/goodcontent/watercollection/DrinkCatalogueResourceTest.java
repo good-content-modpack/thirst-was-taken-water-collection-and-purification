@@ -22,7 +22,8 @@ class DrinkCatalogueResourceTest {
     @Test
     void versionedCatalogueHasUniqueDisjointSupportedAndExcludedIds() throws Exception {
         var root = resource("/drinks.json");
-        assertEquals(1, root.get("version").getAsInt());
+        assertEquals(1, CatalogueFields.integer(root, "version"));
+        assertFalse(DrinkCatalogue.parse(root).isEmpty());
         var supported = profiles(root);
         Set<String> excluded = new HashSet<>();
         for (var raw : root.getAsJsonArray("excluded")) {
@@ -73,9 +74,9 @@ class DrinkCatalogueResourceTest {
         for (var entry : rows.entrySet()) {
             var row = entry.getValue();
             var basis = DrinkHydration.valueOf(row.get("hydration_class").getAsString());
-            int volume = row.get("serving_mb").getAsInt();
-            assertEquals(basis.hydration(volume), row.get("hydration").getAsInt(), entry.getKey());
-            assertEquals(basis.quenching(volume), row.get("quenching").getAsInt(), entry.getKey());
+            int volume = CatalogueFields.integer(row, "serving_mb");
+            assertEquals(basis.hydration(volume), CatalogueFields.integer(row, "hydration"), entry.getKey());
+            assertEquals(basis.quenching(volume), CatalogueFields.integer(row, "quenching"), entry.getKey());
         }
         assertEquals(12, rows.get("minecraft:milk_bucket").get("hydration").getAsInt());
         assertEquals(16, rows.get("minecraft:milk_bucket").get("quenching").getAsInt());
@@ -181,10 +182,40 @@ class DrinkCatalogueResourceTest {
         assertTrue(id.matches("[a-z0-9_.-]+:[a-z0-9_./-]+"), "Malformed namespaced id: " + id);
     }
 
+    @Test void admissionRejectsTruncatedIntegersAliasesAndUnserializableIds() throws Exception {
+        var original = resource("/drinks.json");
+        for (String bad : java.util.List.of("1.5", "4294967297", "\"1\"")) {
+            var data = original.deepCopy();
+            data.add("version", JsonParser.parseString(bad));
+            assertThrows(IllegalArgumentException.class, () -> DrinkCatalogue.parse(data));
+        }
+        for (String bad : java.util.List.of("milk_bucket", "minecraft:", "test:" + "a".repeat(124))) {
+            var data = original.deepCopy();
+            profiles(data).get("minecraft:milk_bucket").addProperty("id", bad);
+            assertThrows(IllegalArgumentException.class, () -> DrinkCatalogue.parse(data));
+        }
+        var badServing = original.deepCopy();
+        profiles(badServing).get("minecraft:milk_bucket").addProperty("serving_mb", 250.9);
+        assertThrows(IllegalArgumentException.class, () -> DrinkCatalogue.parse(badServing));
+        var badRemainder = original.deepCopy();
+        profiles(badRemainder).get("minecraft:milk_bucket").addProperty("remainder", "bucket");
+        assertThrows(IllegalArgumentException.class, () -> DrinkCatalogue.parse(badRemainder));
+        var row = profiles(original).values().stream().filter(it -> !it.getAsJsonArray("effects").isEmpty()
+                && it.getAsJsonArray("effects").get(0).getAsJsonObject().get("id").getAsString().startsWith("minecraft:")).findFirst().orElseThrow();
+        var first = row.getAsJsonArray("effects").get(0).getAsJsonObject();
+        first.addProperty("group", 1.25);
+        assertThrows(IllegalArgumentException.class, () -> DrinkCatalogue.parse(original));
+        first.addProperty("group", 1);
+        var duplicate = first.deepCopy();
+        row.getAsJsonArray("effects").add(duplicate);
+        assertThrows(IllegalArgumentException.class, () -> DrinkCatalogue.parse(original));
+        duplicate.addProperty("id", first.get("id").getAsString().substring("minecraft:".length()));
+        assertThrows(IllegalArgumentException.class, () -> DrinkCatalogue.parse(original));
+    }
+
     private static void boundedInt(JsonObject row, String key, int min, int max) {
-        double value = row.get(key).getAsDouble();
-        assertTrue(Double.isFinite(value) && value == Math.rint(value) && value >= min && value <= max,
-                "Out-of-range or nonintegral " + key + ": " + value);
+        int value = CatalogueFields.integer(row, key);
+        assertTrue(value >= min && value <= max, "Out-of-range " + key + ": " + value);
     }
 
     private static void assertEffect(JsonObject profile, String id, int duration, int amplifier) {

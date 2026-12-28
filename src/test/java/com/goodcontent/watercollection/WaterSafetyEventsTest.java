@@ -4,6 +4,7 @@ import net.minecraft.nbt.CompoundTag;
 import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -14,6 +15,30 @@ final class WaterSafetyEventsTest {
         assertFalse(WaterSafetyEvents.revealsOnDrop(19, 19));
         assertFalse(WaterSafetyEvents.revealsOnDrop(10, 14));
         assertFalse(WaterSafetyEvents.revealsOnDrop(0, -1));
+    }
+
+    @Test void acquiringALowBaselineDoesNotReportAThirstLoss() {
+        var data = new CompoundTag();
+        assertFalse(WaterSafetyEvents.observe(data, 12));
+        assertFalse(WaterSafetyEvents.observe(data, 12));
+        assertTrue(WaterSafetyEvents.observe(data, 11));
+        assertFalse(WaterSafetyEvents.observe(data, 11));
+        assertFalse(WaterSafetyEvents.observe(new CompoundTag(), 11)); // Replacement player.
+    }
+
+    @Test void reopenedEpisodeIsFreshEvenWithoutAnyElapsedTicks() {
+        var data = new CompoundTag();
+        var player = UUID.fromString("98dad244-de46-4e91-b92e-d28a2757596b");
+        WaterSafetyEpisodes.remember(data, player + ":thirst:42");
+        assertNull(WaterSafetyEpisodes.begin(data, player), "Persisted pre-UUID correlation must survive");
+        WaterSafetyEpisodes.complete(data, legacy -> assertEquals(player + ":thirst:42", legacy));
+        var first = WaterSafetyEpisodes.begin(data, player);
+        assertNotNull(first);
+        assertNull(WaterSafetyEpisodes.begin(data, player));
+        WaterSafetyEpisodes.complete(data, token -> assertEquals(first, token));
+        var second = WaterSafetyEpisodes.begin(data, player);
+        assertNotNull(second);
+        assertNotEquals(first, second);
     }
 
     @Test void completionRequiresTheExactMaximumPurityTier() {

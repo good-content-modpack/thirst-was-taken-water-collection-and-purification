@@ -21,24 +21,38 @@ final class BeverageEffects {
             if (effect == null || effect.isInstantenous()) throw new IllegalStateException("Unsupported timed drink effect: " + dose.id());
             var active = player.getEffect(effect);
             if (active != null && (active.isInfiniteDuration() || active.getAmplifier() > dose.amplifier())) continue;
-            int duration = active != null && active.getAmplifier() == dose.amplifier()
-                    ? Math.max(active.getDuration(), Math.min(dose.duration(), active.getDuration() + earned)) : earned;
-            boolean continuing = active != null && active.getAmplifier() == dose.amplifier();
+            var incoming = new MobEffectInstance(effect, earned, dose.amplifier(),
+                    active != null && active.isAmbient(), active == null || active.isVisible(), active == null || active.showIcon());
             float absorption = player.getAbsorptionAmount();
-            if (continuing) {
-                if (duration != active.getDuration()) {
+            if (active != null && active.getAmplifier() == dose.amplifier()) {
+                // An in-place extension must honor the same native/Forge applicability veto as addEffect.
+                if (!player.canBeAffected(incoming) || player.getEffect(effect) != active
+                        || active.getAmplifier() != dose.amplifier() || active.isInfiniteDuration()) continue;
+                int previous = active.getDuration();
+                int duration = extendedDuration(previous, earned, dose.duration());
+                if (duration != previous) {
+                    BeverageEffectCadence.extend(player, effect, dose.amplifier(), previous);
                     ((BeverageEffectAccess) (Object) active).drinks$duration(duration);
                     ((BeverageEffectNotify) player).drinks$updated(active, false, player);
                 }
-            } else if (!player.addEffect(new MobEffectInstance(effect, duration, dose.amplifier(),
-                    active != null && active.isAmbient(), active == null || active.isVisible(), active == null || active.showIcon()))) continue;
-            BeverageEffectCadence.manage(player, effect, dose.amplifier(), continuing);
+            } else {
+                if (!player.addEffect(incoming)) continue;
+                BeverageEffectCadence.ended(player, effect);
+            }
             if (effect == MobEffects.ABSORPTION) {
-                // Native on-apply grants a full shield. Replace that onset with this serving's
-                // proportional shield entitlement; reapplying short slices cannot mint full shields.
-                float cap = 4 * (dose.amplifier() + 1);
-                player.setAbsorptionAmount(Math.max(absorption, Math.min(cap, absorption + (float) (cap * (to - from)))));
+                // Native on-apply grants a full shield. Award only the share represented by
+                // newly earned whole ticks, including any sub-tick entitlement carried into this sip.
+                player.setAbsorptionAmount(shieldAfter(absorption, dose.amplifier(), earned, dose.duration()));
             }
         }
+    }
+
+    static int extendedDuration(int previous, int earned, int cap) {
+        return previous >= cap ? previous : Math.min(cap, previous + earned);
+    }
+
+    static float shieldAfter(float absorption, int amplifier, int earned, int total) {
+        float cap = 4 * (amplifier + 1);
+        return Math.max(absorption, Math.min(cap, absorption + (float) (cap * ((double) earned / total))));
     }
 }
