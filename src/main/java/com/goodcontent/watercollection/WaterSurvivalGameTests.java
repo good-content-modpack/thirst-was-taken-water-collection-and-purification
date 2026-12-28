@@ -177,12 +177,26 @@ public final class WaterSurvivalGameTests {
             fixture.replace(worldPos, collector.defaultBlockState());
             fixture.warmSample(worldPos.above());
             helper.assertTrue(level.isRainingAt(worldPos.above()), "Covered fixture must first admit actual rain");
-            fixture.replace(worldPos.above(2), Blocks.STONE.defaultBlockState());
-            helper.assertTrue(!level.canSeeSky(worldPos.above()), "Cover must block the collector's sky");
-            collector.tick(level.getBlockState(worldPos), level, worldPos, RandomSource.create(2L));
-            helper.assertBlockProperty(relativePos, RainCollectorBlock.LEVEL, 0);
         }
-        helper.succeed();
+        // Sky light updates asynchronously. Keep only the roof in place while
+        // waiting; do not hold a rain override or changed biomes across ticks.
+        final var roof = new CollectorRainFixture(level, false);
+        try {
+            roof.replace(worldPos.above(2), Blocks.STONE.defaultBlockState());
+            helper.runAfterDelay(10, () -> {
+                try (roof; var fixture = new CollectorRainFixture(level)) {
+                    fixture.replace(worldPos, collector.defaultBlockState());
+                    fixture.warmSample(worldPos.above());
+                    helper.assertTrue(!level.canSeeSky(worldPos.above()), "Cover must block the collector's sky");
+                    collector.tick(level.getBlockState(worldPos), level, worldPos, RandomSource.create(2L));
+                    helper.assertBlockProperty(relativePos, RainCollectorBlock.LEVEL, 0);
+                }
+                helper.succeed();
+            });
+        } catch (RuntimeException | Error failure) {
+            roof.close();
+            throw failure;
+        }
     }
 
     @GameTest(templateNamespace = WaterSurvival.MOD_ID, template = "empty", timeoutTicks = 180)
@@ -650,8 +664,11 @@ public final class WaterSurvivalGameTests {
         private final ServerLevel level;
         private final ArrayDeque<Runnable> undo = new ArrayDeque<>();
 
-        CollectorRainFixture(ServerLevel level) {
+        CollectorRainFixture(ServerLevel level) { this(level, true); }
+
+        CollectorRainFixture(ServerLevel level, boolean rain) {
             this.level = level;
+            if (!rain) return;
             float originalRain = level.getRainLevel(1.0F);
             undo.push(() -> level.setRainLevel(originalRain));
             level.setRainLevel(1.0F); // No weather timers, difficulty, or saved weather flags change.

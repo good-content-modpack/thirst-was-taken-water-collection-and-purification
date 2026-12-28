@@ -454,19 +454,30 @@ public final class BeverageGameTests {
 
     @GameTest(templateNamespace = WaterSurvival.MOD_ID, template = "empty")
     public static void nativeRegenerationPhaseSurvivesRepeatedDurationTopOffs(GameTestHelper helper) {
+        // The first extension retains the native countdown, not a clock starting
+        // at the first sip. Cover both a short sip and pulses on ticks 50/100/150.
+        verifyRegenerationPhase(helper, 12);
+        verifyRegenerationPhase(helper, 49);
+        helper.succeed();
+    }
+
+    private static void verifyRegenerationPhase(GameTestHelper helper, int initialTicks) {
         var player = player(helper);
         player.setHealth(4);
         var serving = serving(List.of(effect("minecraft:regeneration", 1200, 0)), "none", 0, 0);
-        serving.release(player, 0, 0.01); // Twelve native effect ticks; no natural auto-sip tick is invoked.
+        serving.release(player, 0, initialTicks / 1200.0);
+        helper.assertTrue(player.getEffect(MobEffects.REGENERATION).getDuration() == initialTicks,
+                "Initial native regeneration duration must match the paid fraction");
         for (int tick = 1; tick <= 150; tick++) {
             var regeneration = player.getEffect(MobEffects.REGENERATION);
             helper.assertTrue(regeneration != null, "Replenished native regeneration must remain active");
             regeneration.tick(player, () -> {}); // Runs the real MobEffectInstance tick and cadence mixin.
-            helper.assertTrue(Math.abs(player.getHealth() - (4 + tick / 50)) < 0.00001,
-                    "Native regeneration heals once per 50 elapsed ticks, independent of replenished duration: " + tick);
+            int pulses = tick <= initialTicks ? 0 : 1 + (tick - initialTicks - 1) / 50;
+            helper.assertTrue(Math.abs(player.getHealth() - (4 + pulses)) < 0.00001,
+                    "Native regeneration heals once per 50 elapsed ticks, independent of replenished duration: " + tick
+                            + " health=" + player.getHealth() + " duration=" + regeneration.getDuration());
             if (tick % 10 == 0 && tick < 150) serving.release(player, 0, 0.01);
         }
-        helper.succeed();
     }
 
     @GameTest(templateNamespace = WaterSurvival.MOD_ID, template = "empty")
