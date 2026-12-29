@@ -166,7 +166,9 @@ public final class WaterSurvivalGameTests {
         helper.succeed();
     }
 
-    @GameTest(templateNamespace = WaterSurvival.MOD_ID, template = "empty", timeoutTicks = 200)
+    private static final int COVERED_COLLECTOR_TIMEOUT = 200;
+
+    @GameTest(templateNamespace = WaterSurvival.MOD_ID, template = "empty", timeoutTicks = COVERED_COLLECTOR_TIMEOUT)
     public static void coveredCollectorDoesNotFill(final GameTestHelper helper) {
         final ServerLevel level = helper.getLevel();
         final int relativeY = level.getMaxBuildHeight() - 3 - helper.absolutePos(BlockPos.ZERO).getY();
@@ -183,15 +185,35 @@ public final class WaterSurvivalGameTests {
         final var roof = new CollectorRainFixture(level, false);
         try {
             roof.replace(worldPos.above(2), Blocks.STONE.defaultBlockState());
-            helper.runAfterDelay(10, () -> {
-                try (roof; var fixture = new CollectorRainFixture(level)) {
-                    fixture.replace(worldPos, collector.defaultBlockState());
-                    fixture.warmSample(worldPos.above());
-                    helper.assertTrue(!level.canSeeSky(worldPos.above()), "Cover must block the collector's sky");
-                    collector.tick(level.getBlockState(worldPos), level, worldPos, RandomSource.create(2L));
-                    helper.assertBlockProperty(relativePos, RainCollectorBlock.LEVEL, 0);
+            helper.runAfterDelay(10, new Runnable() {
+                @Override public void run() {
+                    // A server tick is not a light-engine publication barrier. Only wait for
+                    // the roof; the collector pulse and its assertion must run exactly once.
+                    try {
+                        if (helper.getTick() < COVERED_COLLECTOR_TIMEOUT - 1 && level.canSeeSky(worldPos.above())) {
+                            // GameTestInfo removes the current Runnable key after it returns.
+                            helper.runAfterDelay(1, this::run);
+                            return;
+                        }
+                    } catch (RuntimeException | Error failure) {
+                        roof.close();
+                        throw failure;
+                    }
+                    checkCoveredCollector();
                 }
-                helper.succeed();
+
+                private void checkCoveredCollector() {
+                    try (roof; var fixture = new CollectorRainFixture(level)) {
+                        fixture.replace(worldPos, collector.defaultBlockState());
+                        fixture.warmSample(worldPos.above());
+                        helper.assertTrue(!level.canSeeSky(worldPos.above()), "Cover must block the collector's sky");
+                        collector.tick(level.getBlockState(worldPos), level, worldPos, RandomSource.create(2L));
+                        helper.assertBlockProperty(relativePos, RainCollectorBlock.LEVEL, 0);
+                    }
+                    helper.assertTrue(level.isEmptyBlock(worldPos) && level.isEmptyBlock(worldPos.above(2)),
+                            "Covered collector fixture must remove both collector and roof");
+                    helper.succeed();
+                }
             });
         } catch (RuntimeException | Error failure) {
             roof.close();

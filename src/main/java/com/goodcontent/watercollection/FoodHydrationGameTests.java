@@ -58,32 +58,42 @@ public final class FoodHydrationGameTests {
         var player = new FinishPlayer(helper);
         var wire = new net.minecraft.network.Connection(net.minecraft.network.protocol.PacketFlow.SERVERBOUND);
         var channel = new io.netty.channel.embedded.EmbeddedChannel(wire);
-        player.connection = new net.minecraft.server.network.ServerGamePacketListenerImpl(player.server, wire, player);
-        var thirst = player.getCapability(ModCapabilities.PLAYER_THIRST).resolve().orElseThrow();
-        var prior = dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.get(Items.APPLE);
-        dev.ghen.thirst.api.ThirstHelper.addFood(Items.APPLE, 4, 5);
-        var probe = new CompletionProbe(player);
-        net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(probe);
-        try {
-            thirst.setThirst(0); thirst.setQuenched(0);
-            for (boolean before : new boolean[]{true, false}) {
-                probe.before = before;
-                var apple = new ItemStack(Items.APPLE);
-                apple.getOrCreateTag().putBoolean("HydrationFixture", true);
-                player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, apple);
-                player.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
-                player.finishNow();
-                helper.assertTrue(player.getMainHandItem().isEmpty(), "Fixture must finish and debit the native edible");
+        try (Restore release = channel::finishAndReleaseAll; Restore discard = player::discard) {
+            player.connection = new net.minecraft.server.network.ServerGamePacketListenerImpl(player.server, wire, player);
+            var thirst = player.getCapability(ModCapabilities.PLAYER_THIRST).resolve().orElseThrow();
+            var prior = dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.get(Items.APPLE);
+            try (Restore food = () -> {
+                if (prior == null) dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.remove(Items.APPLE);
+                else dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.put(Items.APPLE, prior);
+            }) {
+                dev.ghen.thirst.api.ThirstHelper.addFood(Items.APPLE, 4, 5);
+                var probe = new CompletionProbe(player);
+                try (Restore listener = () -> net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe)) {
+                    net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(probe);
+                    thirst.setThirst(0); thirst.setQuenched(0);
+                    for (boolean before : new boolean[]{true, false}) {
+                        probe.before = before;
+                        var apple = new ItemStack(Items.APPLE);
+                        apple.getOrCreateTag().putBoolean("HydrationFixture", true);
+                        player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, apple);
+                        player.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
+                        player.finishNow();
+                        helper.assertTrue(player.getMainHandItem().isEmpty(), "Fixture must finish and debit the native edible");
+                    }
+                    var paid = CompletedFoodHydration.read(player);
+                    helper.assertTrue(paid.sequence() == 2 && thirst.getThirst() == 1 && thirst.getQuenched() == 1,
+                            "Two overlapping native edibles must credit exactly two managed half-portions, regardless of callback order");
+                }
             }
-            var paid = CompletedFoodHydration.read(player);
-            helper.assertTrue(paid.sequence() == 2 && thirst.getThirst() == 1 && thirst.getQuenched() == 1,
-                    "Two overlapping native edibles must credit exactly two managed half-portions, regardless of callback order");
-        } finally {
-            net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(probe);
-            if (prior == null) dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.remove(Items.APPLE);
-            else dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.put(Items.APPLE, prior);
-            player.discard(); channel.finishAndReleaseAll();
+            helper.assertTrue(dev.ghen.thirst.api.ThirstHelper.VALID_FOODS.get(Items.APPLE) == prior,
+                    "Finish fixture must restore the original apple entry");
         }
+        helper.assertTrue(player.isRemoved() && !channel.isOpen(), "Finish fixture must release player and channel");
+    }
+
+    @FunctionalInterface
+    private interface Restore extends AutoCloseable {
+        @Override void close();
     }
 
     private static final class FinishPlayer extends ServerPlayer {
